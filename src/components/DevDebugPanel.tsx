@@ -9,7 +9,7 @@ import {
   Clock,
   Sparkles,
 } from 'lucide-react';
-import { VoiceState, TimeDiagnostics, GlowDiagnostics } from '../types';
+import { VoiceState, TimeDiagnostics, GlowDiagnostics, AuthKeyStatus } from '../types';
 import { ScreenVisionManager } from '../services/ScreenVisionManager';
 import { LIVE_MODEL_NAME } from '../config/voice';
 
@@ -26,6 +26,7 @@ interface DevDebugPanelProps {
   packetsReceived?: number;
   timeDiagnostics?: TimeDiagnostics;
   glowDiagnostics?: GlowDiagnostics;
+  authStatus?: AuthKeyStatus;
 }
 
 export const DevDebugPanel: React.FC<DevDebugPanelProps> = ({
@@ -41,6 +42,7 @@ export const DevDebugPanel: React.FC<DevDebugPanelProps> = ({
   packetsReceived = 0,
   timeDiagnostics,
   glowDiagnostics,
+  authStatus = 'CHECKING CONNECTION',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -179,6 +181,22 @@ export const DevDebugPanel: React.FC<DevDebugPanelProps> = ({
               <span className="text-slate-400">Session / State:</span>
               <span className={`font-semibold uppercase ${isGeminiConnected ? 'text-emerald-400' : 'text-slate-400'}`}>
                 {voiceState}
+              </span>
+            </div>
+            <div className="flex justify-between py-0.5 border-b border-slate-900">
+              <span className="text-slate-400">Auth Status:</span>
+              <span
+                className={`font-semibold ${
+                  authStatus === 'PRIMARY ACTIVE'
+                    ? 'text-emerald-400'
+                    : authStatus === 'BACKUP ACTIVE' || authStatus === 'PRIMARY RECOVERING'
+                    ? 'text-amber-300'
+                    : authStatus === 'BOTH KEYS FAILED'
+                    ? 'text-rose-400'
+                    : 'text-cyan-300'
+                }`}
+              >
+                {authStatus}
               </span>
             </div>
             <div className="flex justify-between py-0.5 border-b border-slate-900">

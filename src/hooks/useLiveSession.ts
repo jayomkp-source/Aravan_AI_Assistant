@@ -130,6 +130,7 @@ export function useLiveSession(options?: UseLiveSessionOptions) {
     followUpSuggestions: state.followUpSuggestions,
     timeDiagnostics: state.timeDiagnostics,
     glowDiagnostics: state.glowDiagnostics,
+    authStatus: state.authStatus,
     audioContextState: liveSessionRef.current?.audioContextState ?? 'uninitialized',
     isMicActive: liveSessionRef.current?.isMicActive ?? false,
     isMicMuted: state.isMicMuted || (liveSessionRef.current?.isMicMuted ?? false),

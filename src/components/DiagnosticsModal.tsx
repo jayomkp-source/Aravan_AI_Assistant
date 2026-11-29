@@ -16,6 +16,7 @@ import {
   VoiceState,
   TimeDiagnostics,
   GlowDiagnostics,
+  AuthKeyStatus,
 } from '../types';
 import {
   ShieldCheck,
@@ -45,6 +46,7 @@ interface DiagnosticsModalProps {
   lastAudioError?: string | null;
   timeDiagnostics?: TimeDiagnostics;
   glowDiagnostics?: GlowDiagnostics;
+  authStatus?: AuthKeyStatus;
   onTestConnection?: () => void;
 }
 
@@ -62,6 +64,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
   lastAudioError = null,
   timeDiagnostics,
   glowDiagnostics,
+  authStatus = 'CHECKING CONNECTION',
 }) => {
   const [testingConnection, setTestingConnection] = React.useState(false);
   const [testResult, setTestResult] = React.useState<{
@@ -219,7 +222,23 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
                 <div className="text-zinc-500 text-[10px]">Last Live Event</div>
                 <div className="text-amber-400 truncate">{lastLiveEvent || 'none'}</div>
               </div>
-              <div className="p-2 bg-zinc-950/80 rounded border border-zinc-800/60 col-span-2">
+              <div className="p-2 bg-zinc-950/80 rounded border border-zinc-800/60">
+                <div className="text-zinc-500 text-[10px]">API Key Auth Status</div>
+                <div
+                  className={
+                    authStatus === 'PRIMARY ACTIVE'
+                      ? 'text-emerald-400'
+                      : authStatus === 'BACKUP ACTIVE' || authStatus === 'PRIMARY RECOVERING'
+                      ? 'text-amber-400'
+                      : authStatus === 'BOTH KEYS FAILED'
+                      ? 'text-rose-400'
+                      : 'text-cyan-400'
+                  }
+                >
+                  {authStatus}
+                </div>
+              </div>
+              <div className="p-2 bg-zinc-950/80 rounded border border-zinc-800/60">
                 <div className="text-zinc-500 text-[10px]">Active Assistant Msg ID</div>
                 <div className="text-zinc-400 truncate">{activeAssistantMessageId || 'none'}</div>
               </div>

@@ -10,6 +10,7 @@ import {
   GlowLevel,
   TimeDiagnostics,
   GlowDiagnostics,
+  AuthKeyStatus,
 } from '../types';
 import { ARAVAN_VOICE, VOICE_PIPELINE } from '../config/voice';
 import { DEFAULT_TIMEZONE } from '../utils/timeUtils';
@@ -34,6 +35,7 @@ export interface ARAVANState {
   followUpSuggestions: string[];
   timeDiagnostics: TimeDiagnostics;
   glowDiagnostics: GlowDiagnostics;
+  authStatus: AuthKeyStatus;
 }
 
 export type StateListener = (state: ARAVANState) => void;
@@ -151,6 +153,7 @@ export class StateManager {
       rendererStatus: 'initializing',
       lastSyncError: null,
     },
+    authStatus: 'CHECKING CONNECTION',
   };
 
   private listeners: Set<StateListener> = new Set();
@@ -654,6 +657,7 @@ export class StateManager {
       followUpSuggestions: this.state.followUpSuggestions,
       timeDiagnostics: this.state.timeDiagnostics,
       glowDiagnostics: this.state.glowDiagnostics,
+      authStatus: this.state.authStatus,
     };
     this.notify();
   }
@@ -747,6 +751,16 @@ export class StateManager {
       glowDiagnostics: next,
     };
     this.notify();
+  }
+
+  setAuthStatus(authStatus: AuthKeyStatus): void {
+    if (this.state.authStatus !== authStatus) {
+      this.state = {
+        ...this.state,
+        authStatus,
+      };
+      this.notify();
+    }
   }
 }
 

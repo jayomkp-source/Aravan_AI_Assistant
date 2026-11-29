@@ -35,6 +35,13 @@ export class LiveSession {
   private stateManager: StateManager;
   private isConnecting = false;
   private isConnected = false;
+  private transportMode: 'ws' | 'http' = 'ws';
+  private httpHistory: Array<{ role: 'user' | 'model'; text: string }> = [];
+  private httpInFlight = false;
+  private httpPreRollPcm: Uint8Array[] = [];
+  private httpSpeechPcm: Uint8Array[] = [];
+  private httpRecordingSpeech = false;
+  private httpSilenceSinceMs = 0;
   private connectPromise: Promise<void> | null = null;
   private connectedWaiters: Array<() => void> = [];
   private connectionRejectWaiters: Array<(err: Error) => void> = [];
@@ -186,13 +193,23 @@ export class LiveSession {
             return;
           }
 
-          if (this.isConnected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+          if (this.isConnected && this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
             const msg: LiveClientMessage = {
               type: 'audio',
               audio: pcm16Base64,
             };
             this.ws.send(JSON.stringify(msg));
             this.stateManager.incrementPacketsSent();
+          } else if (this.isConnected && this.transportMode === 'http' && !this.httpInFlight) {
+            const pcmBytes = this.decodeBase64ToBytes(pcm16Base64);
+            if (this.httpRecordingSpeech) {
+              this.httpSpeechPcm.push(pcmBytes);
+            } else {
+              this.httpPreRollPcm.push(pcmBytes);
+              if (this.httpPreRollPcm.length > 6) {
+                this.httpPreRollPcm.shift();
+              }
+            }
           }
         },
         (micVolume) => {
@@ -214,6 +231,27 @@ export class LiveSession {
               this.ws.send(JSON.stringify({ type: 'interrupt' }));
             }
           }
+
+          // HTTP-mode VAD chunking for environments without WebSocket support
+          if (this.isConnected && this.transportMode === 'http' && !this.httpInFlight && !(stopWhileSpeaking && isSpeaking)) {
+            const now = Date.now();
+            if (micVolume > 0.045) {
+              if (!this.httpRecordingSpeech) {
+                this.httpRecordingSpeech = true;
+                this.httpSpeechPcm = [...this.httpPreRollPcm];
+                this.httpPreRollPcm = [];
+              }
+              this.httpSilenceSinceMs = now;
+            } else if (this.httpRecordingSpeech && now - this.httpSilenceSinceMs > 1050) {
+              this.httpRecordingSpeech = false;
+              const captured = this.httpSpeechPcm;
+              this.httpSpeechPcm = [];
+              if (captured.length >= 6) {
+                const wavBase64 = this.encodeWavBase64FromPcm16(captured, 16000);
+                this.sendHttpTurn({ audioBase64: wavBase64, mimeType: 'audio/wav' }).catch(() => {});
+              }
+            }
+          }
         }
       );
       this.stateManager.setMicMuted(this.audioStreamer.muted);
@@ -225,12 +263,16 @@ export class LiveSession {
   }
 
   /**
-   * Connect to Gemini Live Audio Session
+   * Connect to Gemini Live Audio Session (or HTTP fallback when host blocks WebSockets)
    */
   async connect(options?: { enableMic?: boolean }): Promise<void> {
     const enableMic = options?.enableMic ?? true;
 
-    if (this.isConnected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (
+      this.isConnected &&
+      ((this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) ||
+        this.transportMode === 'http')
+    ) {
       if (enableMic && !this.audioStreamer.isStreamingActive) {
         await this.startMicrophone();
       }
@@ -256,6 +298,7 @@ export class LiveSession {
   private async performConnect(enableMic: boolean): Promise<void> {
     this.isConnecting = true;
     this.lastSessionError = null;
+    this.stateManager.setAuthStatus('CHECKING CONNECTION');
     this.stateManager.setVoiceState('connecting');
 
     try {
@@ -277,58 +320,92 @@ export class LiveSession {
       let lastWsError: Error | null = null;
 
       for (const endpoint of endpoints) {
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          try {
-            connectedWs = await new Promise<WebSocket>((resolve, reject) => {
-              const ws = new WebSocket(endpoint);
-              let settled = false;
+        try {
+          connectedWs = await new Promise<WebSocket>((resolve, reject) => {
+            const ws = new WebSocket(endpoint);
+            let settled = false;
 
-              const timer = setTimeout(() => {
-                if (!settled) {
-                  settled = true;
-                  try { ws.close(); } catch {}
-                  reject(new Error(`Timeout connecting to ${endpoint}`));
-                }
-              }, 7000);
+            const timer = setTimeout(() => {
+              if (!settled) {
+                settled = true;
+                try { ws.close(); } catch {}
+                reject(new Error(`Timeout connecting to ${endpoint}`));
+              }
+            }, 3500);
 
-              ws.onopen = () => {
-                if (!settled) {
-                  settled = true;
-                  clearTimeout(timer);
-                  resolve(ws);
-                }
-              };
+            ws.onopen = () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve(ws);
+              }
+            };
 
-              ws.onerror = () => {
-                if (!settled) {
-                  settled = true;
-                  clearTimeout(timer);
-                  reject(new Error(`Failed connection to ${endpoint}`));
-                }
-              };
-            });
+            ws.onerror = () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(new Error(`Failed connection to ${endpoint}`));
+              }
+            };
+          });
 
-            if (connectedWs) break;
-          } catch (err: any) {
-            lastWsError = err;
-            await new Promise((r) => setTimeout(r, 350));
-          }
+          if (connectedWs) break;
+        } catch (err: any) {
+          lastWsError = err;
         }
-        if (connectedWs) break;
       }
 
       if (!connectedWs) {
+        // Check if Express HTTP backend is reachable (e.g. Embarko hosts without WebSocket proxy support)
+        try {
+          const healthRes = await fetch('/api/health');
+          if (healthRes.ok) {
+            const health = await healthRes.json();
+            this.transportMode = 'http';
+            this.isConnected = true;
+            this.isConnecting = false;
+            if (health?.authStatus) {
+              this.stateManager.setAuthStatus(health.authStatus);
+            }
+            if (!health?.apiKeyPresent) {
+              this.stateManager.setAuthStatus('BOTH KEYS FAILED');
+              this.stateManager.setAudioError(
+                'Gemini API keys are not yet configured on this host. Claim the app in Embarko and add GEMINI_API_KEY_PRIMARY in App setup.'
+              );
+            } else {
+              this.stateManager.setAudioError(null);
+            }
+            this.stateManager.setVoiceState(this.audioPlayer.currentlyPlaying ? 'speaking' : 'listening');
+            this.resolveConnectedWaiters();
+            if (enableMic) {
+              await this.startMicrophone();
+            }
+            return;
+          }
+        } catch {
+          // ignore and throw original WS error
+        }
         throw new Error(lastWsError?.message || 'Failed to connect to ARAVAN Live Server.');
       }
 
+      this.transportMode = 'ws';
       this.ws = connectedWs;
 
-      const connectedReadyPromise = this.waitForConnected(8000);
+      const connectedReadyPromise = this.waitForConnected(12000);
 
       this.ws.onmessage = async (event) => {
         try {
           const message: LiveServerMessage = JSON.parse(event.data);
           this.stateManager.recordLiveEvent(message.type);
+
+          if (message.authStatus) {
+            this.stateManager.setAuthStatus(message.authStatus);
+          }
+
+          if (message.type === 'auth_status') {
+            return;
+          }
 
           if (message.type === 'connected') {
             this.isConnected = true;
@@ -386,6 +463,9 @@ export class LiveSession {
           } else if (message.type === 'error') {
             const serverErrMsg = message.error?.message || 'Live API session encountered an error.';
             console.error('[ARAVAN Server Error]', message.error);
+            if (message.error?.code === 'BOTH_KEYS_FAILED') {
+              this.stateManager.setAuthStatus('BOTH KEYS FAILED');
+            }
             if (message.error?.code === 'LIVE_INTERNAL_ERROR') {
               this.stateManager.setAudioError(serverErrMsg);
               this.stateManager.setVoiceState('listening');
@@ -462,7 +542,10 @@ export class LiveSession {
 
     this.stateManager.addUserTextMessage(trimmed);
 
-    if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (
+      !this.isConnected ||
+      (this.transportMode === 'ws' && (!this.ws || this.ws.readyState !== WebSocket.OPEN))
+    ) {
       try {
         await this.connect({ enableMic: false });
       } catch (connErr: any) {
@@ -475,6 +558,11 @@ export class LiveSession {
         });
         return;
       }
+    }
+
+    if (this.isConnected && this.transportMode === 'http') {
+      await this.sendHttpTurn({ text: trimmed });
+      return;
     }
 
     let context: string | undefined;
@@ -503,6 +591,157 @@ export class LiveSession {
     }
   }
 
+  private decodeBase64ToBytes(b64: string): Uint8Array {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  private encodeWavBase64FromPcm16(chunks: Uint8Array[], sampleRate: number): string {
+    let dataSize = 0;
+    for (const c of chunks) dataSize += c.length;
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+    const writeStr = (offset: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataSize, true);
+    const bytes = new Uint8Array(buffer);
+    let offset = 44;
+    for (const c of chunks) {
+      bytes.set(c, offset);
+      offset += c.length;
+    }
+    let bin = '';
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(bin);
+  }
+
+  private async sendHttpTurn(input: { text?: string; audioBase64?: string; mimeType?: string }): Promise<void> {
+    if (this.httpInFlight) return;
+    this.httpInFlight = true;
+    this.stateManager.setVoiceState('thinking');
+
+    try {
+      let memoryContext = '';
+      try {
+        memoryContext = await MemoryManager.getInstance().getRelevantContext(
+          input.text || 'user identity preferences profile'
+        );
+      } catch {
+        // ignore
+      }
+
+      if (input.audioBase64 && !input.text) {
+        this.stateManager.addMessage({
+          role: 'user',
+          text: '(Voice message)',
+          source: 'voice',
+        });
+      }
+
+      let payload: Record<string, unknown> = {
+        text: input.text,
+        audio: input.audioBase64,
+        mimeType: input.mimeType,
+        memoryContext: memoryContext || undefined,
+        history: this.httpHistory.slice(-10),
+        synthesizeAudio: true,
+      };
+
+      this.stateManager.incrementPacketsSent();
+
+      let data: any = null;
+      for (let round = 0; round < 3; round++) {
+        const res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        data = await res.json();
+        if (data?.authStatus) {
+          this.stateManager.setAuthStatus(data.authStatus);
+        }
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || 'Chat request failed.');
+        }
+
+        if (Array.isArray(data.toolCalls) && data.toolCalls.length > 0) {
+          const toolResponses = [];
+          for (const call of data.toolCalls) {
+            const tr = await this.toolManager.executeTool(call);
+            toolResponses.push(tr);
+          }
+          payload = {
+            history: this.httpHistory.slice(-10),
+            synthesizeAudio: true,
+            toolContinuation: {
+              userTurnParts: data.userTurnParts || [],
+              modelContent: data.modelContent || null,
+              modelCalls: data.toolCalls,
+              toolResponses,
+            },
+          };
+          continue;
+        }
+        break;
+      }
+
+      const replyText = (data?.replyText || '').trim();
+      if (input.text) {
+        this.httpHistory.push({ role: 'user', text: input.text });
+      }
+      if (replyText) {
+        this.httpHistory.push({ role: 'model', text: replyText });
+        if (this.httpHistory.length > 16) {
+          this.httpHistory = this.httpHistory.slice(-16);
+        }
+        this.stateManager.appendAssistantText(replyText, true);
+        this.stateManager.finalizeStreamingMessages();
+      }
+
+      if (data?.audio) {
+        this.stateManager.incrementPacketsReceived();
+        this.stateManager.setAudioError(null);
+        await this.audioPlayer.playPCMChunk(data.audio);
+      } else {
+        if (data?.audioError) {
+          this.stateManager.setAudioError(data.audioError);
+        }
+        this.stateManager.setVoiceState(this.isConnected ? 'listening' : 'disconnected');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'HTTP voice request failed.';
+      this.stateManager.setAudioError(msg);
+      this.stateManager.addMessage({
+        role: 'assistant',
+        text: `Notice: ${msg}`,
+        source: 'text',
+      });
+      this.stateManager.setVoiceState(this.isConnected ? 'listening' : 'disconnected');
+    } finally {
+      this.httpInFlight = false;
+    }
+  }
+
   interrupt(): void {
     this.audioPlayer.interrupt();
     this.stateManager.incrementInterruptions();
@@ -514,6 +753,10 @@ export class LiveSession {
   disconnect(): void {
     this.isConnected = false;
     this.isConnecting = false;
+    this.transportMode = 'ws';
+    this.httpRecordingSpeech = false;
+    this.httpSpeechPcm = [];
+    this.httpPreRollPcm = [];
     this.connectPromise = null;
     this.connectedWaiters = [];
     this.connectionRejectWaiters = [];

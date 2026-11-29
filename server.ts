@@ -13,8 +13,8 @@ import express from 'express';
 import dotenv from 'dotenv';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality, Type, LiveServerMessage } from '@google/genai';
-import { createServer as createViteServer } from 'vite';
 import { ARAVAN_VOICE, getLiveSpeechConfig, validateVoiceConfig, LIVE_MODEL_NAME, logVoiceSafetyCheck } from './src/config/voice';
+import { GeminiKeyManager, KeySlot, ClassifiedGeminiError } from './server/GeminiKeyManager';
 
 dotenv.config();
 
@@ -22,14 +22,18 @@ dotenv.config();
 validateVoiceConfig();
 logVoiceSafetyCheck();
 
-// Validate API Key according to strict logging convention
-if (process.env.GEMINI_API_KEY) {
-  console.log('[ARAVAN] API key: PRESENT');
-} else {
-  console.log('[ARAVAN] API key: MISSING');
-}
+// Initialize Dual Gemini API Key Manager (Primary preferred, automatic Backup failover)
+export const keyManager = new GeminiKeyManager({
+  recoveryCooldownMs: 60_000,
+  maxRecoveryCooldownMs: 300_000,
+  transientRetryDelayMs: 400,
+});
 
-const PORT = 3000;
+// Strict credential-safe startup logging (never log raw keys)
+console.log(`[ARAVAN] Primary API key: ${keyManager.getKeyForSlot('primary') ? 'PRESENT' : 'MISSING'}`);
+console.log(`[ARAVAN] Backup API key: ${keyManager.getKeyForSlot('backup') ? 'PRESENT' : 'MISSING'}`);
+
+const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 
@@ -45,12 +49,26 @@ function createGenAIClient(apiKey: string, apiVersion?: string) {
   });
 }
 
+keyManager.setProbeFunction(async (apiKey: string) => {
+  const ai = createGenAIClient(apiKey, 'v1beta');
+  const probePromise = ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: 'OK',
+  });
+  const timeoutPromise = new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error('Primary recovery health probe timed out')), 8500)
+  );
+  await Promise.race([probePromise, timeoutPromise]);
+});
+keyManager.startRecoveryMonitor(30_000);
+
 // Screen Vision Analysis endpoint (Gemini Multimodal Vision)
 app.post('/api/vision/analyze', async (req, res) => {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!keyManager.hasAnyKey()) {
     return res.status(400).json({
       success: false,
-      error: 'GEMINI_API_KEY is missing. Configure it in Settings > Secrets.',
+      authStatus: keyManager.getPublicState().status,
+      error: 'Gemini API key is missing. Configure GEMINI_API_KEY_PRIMARY / GEMINI_API_KEY_BACKUP in Settings > Secrets.',
     });
   }
 
@@ -66,33 +84,30 @@ app.post('/api/vision/analyze', async (req, res) => {
   // Strip potential data URL prefix
   const cleanBase64 = image.replace(/^data:image\/[a-z]+;base64,/, '');
 
-  try {
-    const ai = createGenAIClient(process.env.GEMINI_API_KEY);
+  let modeInstruction = '';
+  switch (mode) {
+    case 'read':
+      modeInstruction = 'PRIORITY: Read and extract the visible text, documents, code, or article contents accurately.';
+      break;
+    case 'analyze':
+      modeInstruction = 'PRIORITY: Analyze visible UI elements, applications, charts, layout hierarchy, and visual relationships.';
+      break;
+    case 'explain':
+      modeInstruction = 'PRIORITY: Explain clearly and concisely what is happening on this screen, what the page or app is for, and its purpose.';
+      break;
+    case 'debug':
+      modeInstruction = 'PRIORITY: Inspect for bugs, errors, console messages, compiler issues, red highlights, broken layouts, or anomalies. Provide exact diagnostic suggestions.';
+      break;
+    case 'auto':
+    default:
+      modeInstruction = 'PRIORITY: Provide a concise, highly intelligent overview of what is currently visible on the user\'s screen.';
+      break;
+  }
 
-    let modeInstruction = '';
-    switch (mode) {
-      case 'read':
-        modeInstruction = 'PRIORITY: Read and extract the visible text, documents, code, or article contents accurately.';
-        break;
-      case 'analyze':
-        modeInstruction = 'PRIORITY: Analyze visible UI elements, applications, charts, layout hierarchy, and visual relationships.';
-        break;
-      case 'explain':
-        modeInstruction = 'PRIORITY: Explain clearly and concisely what is happening on this screen, what the page or app is for, and its purpose.';
-        break;
-      case 'debug':
-        modeInstruction = 'PRIORITY: Inspect for bugs, errors, console messages, compiler issues, red highlights, broken layouts, or anomalies. Provide exact diagnostic suggestions.';
-        break;
-      case 'auto':
-      default:
-        modeInstruction = 'PRIORITY: Provide a concise, highly intelligent overview of what is currently visible on the user\'s screen.';
-        break;
-    }
+  const questionText = prompt ? `User Question: "${prompt}"` : 'The user is sharing their screen with you. Provide an insightful observation.';
+  const memoryPart = memoryContext ? `\n[ARAVAN Memory Context: ${memoryContext}]` : '';
 
-    const questionText = prompt ? `User Question: "${prompt}"` : 'The user is sharing their screen with you. Provide an insightful observation.';
-    const memoryPart = memoryContext ? `\n[ARAVAN Memory Context: ${memoryContext}]` : '';
-
-    const systemPrompt = `You are ARAVAN, a cyberpunk masculine AI companion with a holographic skull, built by Jayom Panchal.
+  const systemPrompt = `You are ARAVAN, a cyberpunk masculine AI companion with a holographic skull, built by Jayom Panchal.
 You are viewing the user's active screen share in real-time.
 ${modeInstruction}
 ${memoryPart}
@@ -105,24 +120,28 @@ GUIDELINES:
 
 ${questionText}`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                data: cleanBase64,
-                mimeType: mimeType || 'image/jpeg',
+  try {
+    const { result: response } = await keyManager.executeWithFailover('vision', async (apiKey) => {
+      const ai = createGenAIClient(apiKey);
+      return await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  data: cleanBase64,
+                  mimeType: mimeType || 'image/jpeg',
+                },
               },
-            },
-            {
-              text: systemPrompt,
-            },
-          ],
-        },
-      ],
+              {
+                text: systemPrompt,
+              },
+            ],
+          },
+        ],
+      });
     });
 
     const replyText = response.text || 'I analyzed your screen, boss. Everything looks stable.';
@@ -131,11 +150,14 @@ ${questionText}`;
       success: true,
       text: replyText,
       mode,
+      authStatus: keyManager.getPublicState().status,
     });
   } catch (err: any) {
     console.error('[ARAVAN Vision] Error analyzing screen frame:', err?.message || err);
-    res.status(500).json({
+    const classified = keyManager.classifyError(err);
+    res.status(classified.category === 'client' ? 400 : 500).json({
       success: false,
+      authStatus: keyManager.getPublicState().status,
       error: err?.message || 'Failed to analyze screen frame.',
     });
   }
@@ -143,10 +165,11 @@ ${questionText}`;
 
 // Strict Charon Speech Synthesis endpoint (used for Screen Vision narration & voice checks — zero browser TTS)
 app.post('/api/tts', async (req, res) => {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!keyManager.hasAnyKey()) {
     return res.status(400).json({
       success: false,
-      error: 'GEMINI_API_KEY is missing. Configure it in Settings > Secrets.',
+      authStatus: keyManager.getPublicState().status,
+      error: 'Gemini API key is missing. Configure GEMINI_API_KEY_PRIMARY / GEMINI_API_KEY_BACKUP in Settings > Secrets.',
     });
   }
 
@@ -164,38 +187,41 @@ app.post('/api/tts', async (req, res) => {
   }
 
   try {
-    const ai = createGenAIClient(process.env.GEMINI_API_KEY);
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text,
-              speechMetadata: {
-                style,
+    const { result: response } = await keyManager.executeWithFailover('tts', async (apiKey) => {
+      const ai = createGenAIClient(apiKey, 'v1beta');
+      return await ai.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text,
+                speechMetadata: {
+                  style,
+                },
               },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: 'Charon',
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: 'Charon',
+              },
             },
           },
         },
-      },
+      });
     });
 
     const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
     if (!base64Audio) {
       return res.status(502).json({
         success: false,
+        authStatus: keyManager.getPublicState().status,
         error: 'Charon TTS response did not contain audio data.',
       });
     }
@@ -206,21 +232,33 @@ app.post('/api/tts', async (req, res) => {
       mimeType: response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.mimeType || 'audio/wav',
       voice: ARAVAN_VOICE,
       model: 'gemini-3.8-flash-lite-tts',
+      authStatus: keyManager.getPublicState().status,
     });
   } catch (err: any) {
     console.error('[ARAVAN TTS] Charon synthesis failed:', err?.message || err);
-    res.status(500).json({
+    const classified = keyManager.classifyError(err);
+    res.status(classified.category === 'client' ? 400 : 500).json({
       success: false,
+      authStatus: keyManager.getPublicState().status,
       error: err?.message || 'Charon TTS synthesis failed.',
     });
   }
 });
 
+// Read-only Dual Key Auth Diagnostics endpoint (never exposes API keys or secrets)
+app.get('/api/auth-status', (req, res) => {
+  res.json(keyManager.getPublicState());
+});
+
 // API health endpoint
 app.get('/api/health', (req, res) => {
+  const authState = keyManager.getPublicState();
   res.json({
     status: 'ok',
-    apiKeyPresent: !!process.env.GEMINI_API_KEY,
+    apiKeyPresent: keyManager.hasAnyKey(),
+    primaryKeyPresent: authState.hasPrimary,
+    backupKeyPresent: authState.hasBackup,
+    authStatus: authState.status,
     voice: ARAVAN_VOICE,
     model: LIVE_MODEL_NAME,
     pipeline: 'Gemini Live',
@@ -230,44 +268,98 @@ app.get('/api/health', (req, res) => {
 
 // Development Connection Test endpoint
 app.post('/api/test-connection', async (req, res) => {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!keyManager.hasAnyKey()) {
     return res.status(400).json({
       success: false,
-      error: 'Gemini API key is missing. Set GEMINI_API_KEY in Settings > Secrets.',
+      authStatus: keyManager.getPublicState().status,
+      error: 'Gemini API key is missing. Set GEMINI_API_KEY_PRIMARY / GEMINI_API_KEY_BACKUP in Settings > Secrets.',
     });
   }
 
   const startTime = Date.now();
   try {
-    const ai = createGenAIClient(process.env.GEMINI_API_KEY, 'v1beta');
+    await keyManager.executeWithFailover('test-connection', async (apiKey) => {
+      const ai = createGenAIClient(apiKey, 'v1beta');
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let sessionRef: any = null;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try { sessionRef?.close(); } catch {}
+            reject(new Error('Gemini Live test connection timed out.'));
+          }
+        }, 8000);
 
-    const testSession = await ai.live.connect({
-      model: LIVE_MODEL_NAME,
-      config: buildLiveConnectConfig({ includeTools: false, includeTranscription: false, includeSystemInstruction: false }),
-      callbacks: {
-        onmessage: () => {},
-      },
+        ai.live
+          .connect({
+            model: LIVE_MODEL_NAME,
+            config: buildLiveConnectConfig({
+              includeTools: false,
+              includeTranscription: false,
+              includeSystemInstruction: false,
+            }),
+            callbacks: {
+              onmessage: (msg: LiveServerMessage) => {
+                if (!settled && ((msg as any).setupComplete || (msg as any).sessionResumptionUpdate)) {
+                  settled = true;
+                  clearTimeout(timer);
+                  try { sessionRef?.close(); } catch {}
+                  resolve();
+                }
+              },
+              onerror: (err: any) => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  try { sessionRef?.close(); } catch {}
+                  reject(err instanceof Error ? err : new Error(err?.message || 'Gemini Live connection error'));
+                }
+              },
+              onclose: (evt: any) => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  const err = Object.assign(new Error(evt?.reason || `Connection closed (${evt?.code || 1006})`), {
+                    code: evt?.code || 1006,
+                  });
+                  reject(err);
+                }
+              },
+            },
+          })
+          .then((sess) => {
+            sessionRef = sess;
+            if (settled) {
+              try { sess.close(); } catch {}
+            }
+          })
+          .catch((err) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(err);
+            }
+          });
+      });
     });
 
-    try {
-      testSession.close();
-    } catch {
-      // ignore
-    }
-
     const latencyMs = Date.now() - startTime;
+    const authState = keyManager.getPublicState();
     res.json({
       success: true,
       latencyMs,
       voice: ARAVAN_VOICE,
       model: LIVE_MODEL_NAME,
       apiVersion: 'v1beta',
-      message: `Successfully connected to Gemini Live (${LIVE_MODEL_NAME}) with voice "${ARAVAN_VOICE}" in ${latencyMs}ms.`,
+      authStatus: authState.status,
+      message: `Successfully connected to Gemini Live (${LIVE_MODEL_NAME}) with voice "${ARAVAN_VOICE}" [${authState.status}] in ${latencyMs}ms.`,
     });
   } catch (err: any) {
     console.error('[ARAVAN Server] Connection test failed:', err?.message || err);
     res.status(500).json({
       success: false,
+      authStatus: keyManager.getPublicState().status,
       error: err?.message || 'Failed to establish test connection to Gemini Live.',
     });
   }
@@ -447,6 +539,198 @@ const ARAVAN_LIVE_TOOLS = [
   },
 ];
 
+// HTTP Chat + Voice Fallback Endpoint (for environments without WebSocket support such as Embarko)
+app.post('/api/chat', async (req, res) => {
+  if (!keyManager.hasAnyKey()) {
+    return res.status(400).json({
+      success: false,
+      authStatus: keyManager.getPublicState().status,
+      error: 'Gemini API keys are missing. Claim this app in Embarko and add GEMINI_API_KEY_PRIMARY in App setup.',
+    });
+  }
+
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const audioBase64 = typeof req.body?.audio === 'string' ? req.body.audio.trim() : '';
+  const audioMimeType =
+    typeof req.body?.mimeType === 'string' && req.body.mimeType.trim()
+      ? req.body.mimeType.trim()
+      : 'audio/wav';
+  const memoryContext =
+    typeof req.body?.memoryContext === 'string' ? req.body.memoryContext.trim() : '';
+  const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+  const toolContinuation = req.body?.toolContinuation;
+  const synthesizeAudio = req.body?.synthesizeAudio !== false;
+
+  if (!text && !audioBase64 && !toolContinuation) {
+    return res.status(400).json({
+      success: false,
+      error: 'Either text, audio, or toolContinuation is required.',
+    });
+  }
+
+  const contents: any[] = [];
+  for (const turn of rawHistory.slice(-10)) {
+    if (
+      turn &&
+      (turn.role === 'user' || turn.role === 'model') &&
+      typeof turn.text === 'string' &&
+      turn.text.trim()
+    ) {
+      contents.push({
+        role: turn.role,
+        parts: [{ text: turn.text.trim() }],
+      });
+    }
+  }
+
+  let userTurnParts: any[] = [];
+
+  if (toolContinuation && Array.isArray(toolContinuation.toolResponses)) {
+    userTurnParts = Array.isArray(toolContinuation.userTurnParts) ? toolContinuation.userTurnParts : [];
+    if (userTurnParts.length > 0) {
+      contents.push({ role: 'user', parts: userTurnParts });
+    }
+    if (toolContinuation.modelContent && Array.isArray(toolContinuation.modelContent.parts)) {
+      contents.push(toolContinuation.modelContent);
+    } else if (Array.isArray(toolContinuation.modelCalls)) {
+      contents.push({
+        role: 'model',
+        parts: toolContinuation.modelCalls.map((call: any) => ({
+          functionCall: {
+            name: call.name,
+            args: call.args || {},
+          },
+        })),
+      });
+    }
+    contents.push({
+      role: 'user',
+      parts: toolContinuation.toolResponses.map((tr: any) => ({
+        functionResponse: {
+          name: tr.name,
+          response: tr.response || { status: 'success' },
+        },
+      })),
+    });
+  } else {
+    if (memoryContext) {
+      userTurnParts.push({ text: `[Relevant Memory Context: ${memoryContext}]` });
+    }
+    if (audioBase64) {
+      const cleanAudio = audioBase64.replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '');
+      userTurnParts.push({
+        inlineData: {
+          data: cleanAudio,
+          mimeType: audioMimeType,
+        },
+      });
+      userTurnParts.push({
+        text: text || "Listen carefully to the user's spoken audio and reply naturally in the same language (English, Hindi, or Hinglish). Call any relevant tools if requested.",
+      });
+    } else {
+      userTurnParts.push({ text });
+    }
+    contents.push({ role: 'user', parts: userTurnParts });
+  }
+
+  try {
+    const { result: chatResponse } = await keyManager.executeWithFailover('chat', async (apiKey) => {
+      const ai = createGenAIClient(apiKey, 'v1beta');
+      return await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction: ARAVAN_SYSTEM_INSTRUCTION,
+          tools: ARAVAN_LIVE_TOOLS,
+        },
+      });
+    });
+
+    const rawCalls = chatResponse.functionCalls || [];
+    if (rawCalls.length > 0) {
+      const mappedCalls = rawCalls.map((call: any, idx: number) => ({
+        id: call.id || `http_call_${Date.now()}_${idx}`,
+        name: call.name,
+        args: call.args || {},
+      }));
+      return res.json({
+        success: true,
+        toolCalls: mappedCalls,
+        modelContent: chatResponse.candidates?.[0]?.content || null,
+        userTurnParts,
+        replyText: (chatResponse.text || '').trim(),
+        authStatus: keyManager.getPublicState().status,
+      });
+    }
+
+    const replyText = (chatResponse.text || '').trim() || "I'm here, boss.";
+    let audioOut: string | undefined;
+    let mimeTypeOut: string | undefined;
+    let audioError: string | undefined;
+
+    if (synthesizeAudio) {
+      try {
+        const { result: ttsResponse } = await keyManager.executeWithFailover('chat-tts', async (apiKey) => {
+          const ai = createGenAIClient(apiKey, 'v1beta');
+          return await ai.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: replyText,
+                    speechMetadata: {
+                      style: 'Warm, deep, mature, confident, naturally expressive male conversational voice',
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: 'Charon',
+                  },
+                },
+              },
+            },
+          });
+        });
+
+        const partData = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        if (partData?.data) {
+          audioOut = partData.data;
+          mimeTypeOut = partData.mimeType || 'audio/wav';
+        }
+      } catch (ttsErr: any) {
+        audioError = ttsErr?.message || 'Charon TTS synthesis failed.';
+        console.warn('[ARAVAN HTTP Chat] Charon TTS warning:', audioError);
+      }
+    }
+
+    res.json({
+      success: true,
+      replyText,
+      audio: audioOut,
+      mimeType: mimeTypeOut,
+      voice: ARAVAN_VOICE,
+      audioError,
+      authStatus: keyManager.getPublicState().status,
+    });
+  } catch (err: any) {
+    console.error('[ARAVAN HTTP Chat] Failed:', err?.message || err);
+    const classified = keyManager.classifyError(err);
+    res.status(classified.category === 'client' ? 400 : 500).json({
+      success: false,
+      authStatus: keyManager.getPublicState().status,
+      error: err?.message || 'Failed to process request.',
+    });
+  }
+});
+
 /**
  * Shared Live Session Config Builder
  * Explicitly sets speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName = 'Charon'
@@ -534,34 +818,46 @@ async function startServer() {
     console.log('[ARAVAN Server] Client connected for Live Voice session.');
 
     let liveSession: any = null;
+    let activeKeySlot: KeySlot | null = null;
     let isLiveActive = false;
     let isSetupComplete = false;
     let isClientClosed = false;
-    let reconnectAttempts = 0;
-    const MAX_RECONNECT_ATTEMPTS = 5;
+    let isEstablishingSession = false;
+    let midSessionReconnectCount = 0;
+    const MAX_MID_SESSION_RECONNECTS = 4;
     const handledToolCallIds = new Set<string>();
     const pendingClientMessages: any[] = [];
     let cachedMemoryContext = '';
     let sentInitialContextToLive = false;
+    const recentConversationTurns: Array<{ role: 'user' | 'model'; text: string }> = [];
+    let pendingModelTextBuffer = '';
 
     // Attach client error listener immediately to prevent unhandled senderOnError
     clientWs.on('error', (err) => {
       console.warn('[ARAVAN Server] Client WS error caught:', err.message || err);
     });
 
+    const unsubscribeAuth = keyManager.subscribe((authState) => {
+      safeWsSend(clientWs, {
+        type: 'auth_status',
+        authStatus: authState.status,
+      });
+    });
+
     // Check API Key availability
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      console.error('[ARAVAN Server] GEMINI_API_KEY environment variable is missing.');
+    if (!keyManager.hasAnyKey()) {
+      console.error('[ARAVAN Server] Neither GEMINI_API_KEY_PRIMARY nor GEMINI_API_KEY_BACKUP is configured.');
       safeWsSend(clientWs, {
         type: 'error',
+        authStatus: 'BOTH KEYS FAILED',
         error: {
-          code: 'API_KEY_MISSING',
-          message: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+          code: 'BOTH_KEYS_FAILED',
+          message: keyManager.formatBothKeysFailedMessage(),
         },
       });
+      unsubscribeAuth();
       try {
-        clientWs.close(1008, 'API Key Missing');
+        clientWs.close(1008, 'API Keys Missing');
       } catch {
         // ignore
       }
@@ -571,10 +867,31 @@ async function startServer() {
     // Voice Safety Check
     if (!ARAVAN_VOICE) {
       console.error('[ARAVAN Server] ARAVAN voice configuration missing.');
+      unsubscribeAuth();
       return;
     }
 
-    const ai = createGenAIClient(apiKey, 'v1beta');
+    function pushConversationTurn(role: 'user' | 'model', text: string) {
+      const clean = text.trim();
+      if (!clean) return;
+      recentConversationTurns.push({ role, text: clean.slice(0, 500) });
+      if (recentConversationTurns.length > 8) {
+        recentConversationTurns.shift();
+      }
+    }
+
+    function closeActiveLiveSession() {
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // ignore
+        }
+        liveSession = null;
+      }
+      isLiveActive = false;
+      isSetupComplete = false;
+    }
 
     function dispatchClientMessage(msg: any) {
       if (!isLiveActive || !liveSession || !isSetupComplete || isClientClosed) {
@@ -603,15 +920,25 @@ async function startServer() {
           console.log('[ARAVAN Server] Initial background memory context cached.');
         } else if (msg.type === 'text' && msg.text) {
           console.log(`[ARAVAN Server] Text query received: "${msg.text}". Routing into Gemini Live session.`);
-          const effectiveContext =
-            (typeof msg.context === 'string' && msg.context.trim()) ||
-            (!sentInitialContextToLive ? cachedMemoryContext : '');
-          if (effectiveContext) {
+          const explicitContext = typeof msg.context === 'string' && msg.context.trim();
+          const failoverRecap =
+            !sentInitialContextToLive && recentConversationTurns.length > 0
+              ? `Recent conversation recap:\n${recentConversationTurns
+                  .map((t) => `${t.role === 'user' ? 'User' : 'ARAVAN'}: ${t.text}`)
+                  .join('\n')}`
+              : '';
+          const memoryPart = explicitContext || (!sentInitialContextToLive ? cachedMemoryContext : '');
+          const combinedContext = [memoryPart, failoverRecap].filter(Boolean).join('\n\n');
+
+          if (combinedContext) {
             sentInitialContextToLive = true;
           }
+
+          pushConversationTurn('user', msg.text);
+
           const parts: { text: string }[] = [];
-          if (effectiveContext) {
-            parts.push({ text: `[Relevant Memory Context: ${effectiveContext}]\n\nUser: ${msg.text}` });
+          if (combinedContext) {
+            parts.push({ text: `[Relevant Memory Context: ${combinedContext}]\n\nUser: ${msg.text}` });
           } else {
             parts.push({ text: msg.text });
           }
@@ -654,234 +981,416 @@ async function startServer() {
     }
 
     let lastConnectErrorMessage: string | null = null;
+    let lastClassifiedConnectError: ClassifiedGeminiError | undefined;
 
-    async function establishLiveSession(): Promise<boolean> {
-      if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) return false;
-
-      if (liveSession) {
-        try {
-          liveSession.close();
-        } catch {
-          // ignore
+    function connectAttemptForSlot(slot: KeySlot, apiKey: string): Promise<void> {
+      return new Promise<void>((resolveSetup, rejectSetup) => {
+        if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) {
+          rejectSetup(new Error('Client WebSocket is closed.'));
+          return;
         }
-        liveSession = null;
-      }
-      isLiveActive = false;
-      isSetupComplete = false;
-      let hasSentConnected = false;
 
-      const emitConnectedOnce = () => {
-        if (hasSentConnected || isClientClosed || clientWs.readyState !== WebSocket.OPEN) return;
-        hasSentConnected = true;
-        safeWsSend(clientWs, {
-          type: 'connected',
-          voice: 'Charon',
-          model: LIVE_MODEL_NAME,
-        });
-      };
+        // Guarantee single upstream Live session at a time
+        closeActiveLiveSession();
 
-      try {
+        const ai = createGenAIClient(apiKey, 'v1beta');
         const liveConfig = buildLiveConnectConfig({
           includeTools: true,
           includeTranscription: true,
           includeSystemInstruction: true,
         });
-        console.log(`[ARAVAN Server] Connecting to Gemini Live with model=${LIVE_MODEL_NAME}, voice=${liveConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName}...`);
-        liveSession = await ai.live.connect({
-          model: LIVE_MODEL_NAME,
-          config: liveConfig,
-          callbacks: {
-            onmessage: (message: LiveServerMessage) => {
-              if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) return;
 
-              try {
-                // Check for setup completion from Gemini Live
-                if ((message as any).setupComplete || (message as any).sessionResumptionUpdate) {
-                  if (!isSetupComplete) {
-                    isSetupComplete = true;
-                    console.log('[ARAVAN Server] Gemini Live setup complete event received.');
-                    emitConnectedOnce();
-                    while (pendingClientMessages.length > 0) {
-                      const queuedMsg = pendingClientMessages.shift();
-                      dispatchClientMessage(queuedMsg);
-                    }
-                  }
-                }
+        let setupSettled = false;
+        let pendingSetupComplete = false;
+        let sessionRef: any = null;
+        let staleSession = false;
 
-                const serverContent = message.serverContent;
+        const setupTimer = setTimeout(() => {
+          if (!setupSettled) {
+            setupSettled = true;
+            staleSession = true;
+            try {
+              sessionRef?.close();
+            } catch {
+              // ignore
+            }
+            rejectSetup(new Error(`Gemini Live setup timed out on ${slot} key.`));
+          }
+        }, 8500);
 
-                // 1. User Input Transcription (Spoken speech recognized by Gemini Live)
-                if (serverContent?.interimInputTranscription?.text) {
-                  safeWsSend(clientWs, {
-                    type: 'transcription',
-                    sender: 'user',
-                    text: serverContent.interimInputTranscription.text,
-                    finished: false,
-                    isDelta: false,
-                  });
-                } else if (serverContent?.inputTranscription?.text) {
-                  safeWsSend(clientWs, {
-                    type: 'transcription',
-                    sender: 'user',
-                    text: serverContent.inputTranscription.text,
-                    finished: serverContent.inputTranscription.finished === true,
-                    isDelta: true,
-                  });
-                }
+        const markSetupSucceeded = () => {
+          if (
+            setupSettled ||
+            !sessionRef ||
+            staleSession ||
+            isClientClosed ||
+            clientWs.readyState !== WebSocket.OPEN
+          ) {
+            return;
+          }
+          setupSettled = true;
+          clearTimeout(setupTimer);
+          liveSession = sessionRef;
+          activeKeySlot = slot;
+          isLiveActive = true;
+          isSetupComplete = true;
+          midSessionReconnectCount = 0;
+          keyManager.reportSuccess(slot);
+          const authState = keyManager.getPublicState();
+          console.log(
+            `[ARAVAN Server] Live session established on ${slot.toUpperCase()} key with voice: ${ARAVAN_VOICE}`
+          );
+          safeWsSend(clientWs, {
+            type: 'connected',
+            voice: ARAVAN_VOICE,
+            model: LIVE_MODEL_NAME,
+            authStatus: authState.status,
+          });
+          while (pendingClientMessages.length > 0) {
+            const queuedMsg = pendingClientMessages.shift();
+            dispatchClientMessage(queuedMsg);
+          }
+          resolveSetup();
+        };
 
-                // 2. Model Audio Output (PCM 24kHz)
-                const parts = serverContent?.modelTurn?.parts;
-                let partText = '';
-                if (parts && parts.length > 0) {
-                  for (const part of parts) {
-                    if (part.inlineData?.data) {
-                      safeWsSend(clientWs, {
-                        type: 'audio',
-                        audio: part.inlineData.data,
-                      });
-                    }
-                    if (part.text && !(part as any).thought) {
-                      partText += part.text;
-                    }
-                  }
-                }
+        const failBeforeSetup = (err: unknown) => {
+          if (setupSettled) return;
+          setupSettled = true;
+          staleSession = true;
+          clearTimeout(setupTimer);
+          try {
+            sessionRef?.close();
+          } catch {
+            // ignore
+          }
+          rejectSetup(err instanceof Error ? err : new Error(String((err as any)?.message || err)));
+        };
 
-                // 3. Model Text Transcription (if provided)
-                const modelText = serverContent?.outputTranscription?.text || partText;
-                if (modelText) {
-                  safeWsSend(clientWs, {
-                    type: 'transcription',
-                    sender: 'model',
-                    text: modelText,
-                    finished: false,
-                  });
-                }
+        console.log(
+          `[ARAVAN Server] Connecting to Gemini Live (${slot.toUpperCase()}) with model=${LIVE_MODEL_NAME}, voice=${liveConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName}...`
+        );
 
-                // 4. Turn Completion Signal
-                if (serverContent?.turnComplete) {
-                  safeWsSend(clientWs, {
-                    type: 'turn_complete',
-                  });
-                }
+        ai.live
+          .connect({
+            model: LIVE_MODEL_NAME,
+            config: liveConfig,
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (staleSession || isClientClosed || clientWs.readyState !== WebSocket.OPEN) return;
 
-                // 5. Interruption / Barge-in
-                if (serverContent?.interrupted) {
-                  console.log('[ARAVAN Server] User interruption signal received from Live API.');
-                  safeWsSend(clientWs, {
-                    type: 'interrupted',
-                  });
-                }
-
-                // 6. Tool Calls (e.g., openWebsite)
-                const toolCallPart = message.toolCall;
-                if (toolCallPart && toolCallPart.functionCalls) {
-                  for (const call of toolCallPart.functionCalls) {
-                    const callId = call.id || `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-                    console.log(`[ARAVAN Server] Tool call requested: ${call.name} (id: ${callId})`, call.args);
-                    safeWsSend(clientWs, {
-                      type: 'tool_call',
-                      toolCall: {
-                        id: callId,
-                        name: call.name,
-                        args: call.args || {},
-                      },
-                    });
-
-                    // Tool safety timeout: If client doesn't respond in 6s, send fallback error response
-                    setTimeout(() => {
-                      if (isLiveActive && liveSession && !handledToolCallIds.has(callId)) {
-                        handledToolCallIds.add(callId);
-                        console.log(`[ARAVAN Server] Tool response timeout fallback dispatched for: ${call.name}`);
-                        try {
-                          liveSession.sendToolResponse({
-                            functionResponses: [
-                              {
-                                id: callId,
-                                name: call.name,
-                                response: { status: 'error', message: 'Client tool execution timed out.' },
-                              },
-                            ],
-                          });
-                        } catch (fbErr: any) {
-                          console.warn('[ARAVAN Server] Fallback tool response warning:', fbErr?.message);
-                        }
+                try {
+                  if ((message as any).setupComplete || (message as any).sessionResumptionUpdate) {
+                    if (!setupSettled) {
+                      pendingSetupComplete = true;
+                      if (sessionRef) {
+                        console.log('[ARAVAN Server] Gemini Live setup complete event received.');
+                        markSetupSucceeded();
                       }
-                    }, 6000);
+                    }
+                  }
+
+                  const serverContent = message.serverContent;
+
+                  // 1. User Input Transcription (Spoken speech recognized by Gemini Live)
+                  if (serverContent?.interimInputTranscription?.text) {
+                    safeWsSend(clientWs, {
+                      type: 'transcription',
+                      sender: 'user',
+                      text: serverContent.interimInputTranscription.text,
+                      finished: false,
+                      isDelta: false,
+                    });
+                  } else if (serverContent?.inputTranscription?.text) {
+                    if (serverContent.inputTranscription.finished === true) {
+                      pushConversationTurn('user', serverContent.inputTranscription.text);
+                    }
+                    safeWsSend(clientWs, {
+                      type: 'transcription',
+                      sender: 'user',
+                      text: serverContent.inputTranscription.text,
+                      finished: serverContent.inputTranscription.finished === true,
+                      isDelta: true,
+                    });
+                  }
+
+                  // 2. Model Audio Output (PCM 24kHz)
+                  const parts = serverContent?.modelTurn?.parts;
+                  let partText = '';
+                  if (parts && parts.length > 0) {
+                    for (const part of parts) {
+                      if (part.inlineData?.data) {
+                        safeWsSend(clientWs, {
+                          type: 'audio',
+                          audio: part.inlineData.data,
+                        });
+                      }
+                      if (part.text && !(part as any).thought) {
+                        partText += part.text;
+                      }
+                    }
+                  }
+
+                  // 3. Model Text Transcription (if provided)
+                  const modelText = serverContent?.outputTranscription?.text || partText;
+                  if (modelText) {
+                    pendingModelTextBuffer += modelText;
+                    safeWsSend(clientWs, {
+                      type: 'transcription',
+                      sender: 'model',
+                      text: modelText,
+                      finished: false,
+                    });
+                  }
+
+                  // 4. Turn Completion Signal
+                  if (serverContent?.turnComplete) {
+                    if (pendingModelTextBuffer.trim()) {
+                      pushConversationTurn('model', pendingModelTextBuffer);
+                      pendingModelTextBuffer = '';
+                    }
+                    safeWsSend(clientWs, {
+                      type: 'turn_complete',
+                    });
+                  }
+
+                  // 5. Interruption / Barge-in
+                  if (serverContent?.interrupted) {
+                    console.log('[ARAVAN Server] User interruption signal received from Live API.');
+                    pendingModelTextBuffer = '';
+                    safeWsSend(clientWs, {
+                      type: 'interrupted',
+                    });
+                  }
+
+                  // 6. Tool Calls
+                  const toolCallPart = message.toolCall;
+                  if (toolCallPart && toolCallPart.functionCalls) {
+                    for (const call of toolCallPart.functionCalls) {
+                      const callId = call.id || `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+                      console.log(`[ARAVAN Server] Tool call requested: ${call.name} (id: ${callId})`, call.args);
+                      safeWsSend(clientWs, {
+                        type: 'tool_call',
+                        toolCall: {
+                          id: callId,
+                          name: call.name,
+                          args: call.args || {},
+                        },
+                      });
+
+                      // Tool safety timeout: If client doesn't respond in 6s, send fallback error response
+                      setTimeout(() => {
+                        if (isLiveActive && liveSession === sessionRef && !handledToolCallIds.has(callId)) {
+                          handledToolCallIds.add(callId);
+                          console.log(`[ARAVAN Server] Tool response timeout fallback dispatched for: ${call.name}`);
+                          try {
+                            sessionRef.sendToolResponse({
+                              functionResponses: [
+                                {
+                                  id: callId,
+                                  name: call.name,
+                                  response: { status: 'error', message: 'Client tool execution timed out.' },
+                                },
+                              ],
+                            });
+                          } catch (fbErr: any) {
+                            console.warn('[ARAVAN Server] Fallback tool response warning:', fbErr?.message);
+                          }
+                        }
+                      }, 6000);
+                    }
+                  }
+                } catch (msgErr: any) {
+                  console.warn('[ARAVAN Server] Error dispatching message to client:', msgErr?.message);
+                }
+              },
+              onerror: (err: any) => {
+                const errorMsg = err?.message || (typeof err === 'string' ? err : 'Unknown Live API error');
+                console.error(`[ARAVAN Server Live API Error (${slot})]:`, errorMsg);
+                if (!setupSettled) {
+                  failBeforeSetup(err instanceof Error ? err : new Error(errorMsg));
+                }
+              },
+              onclose: async (event: any) => {
+                const code = event?.code || 1000;
+                const reason = event?.reason || 'Session ended';
+                console.log(`[ARAVAN Server] Live API session (${slot}) closed: code=${code}, reason=${reason}`);
+
+                if (staleSession) return;
+
+                // If closed before setupComplete resolved, reject handshake so caller handles immediate failover
+                if (!setupSettled) {
+                  const err = Object.assign(new Error(reason || `Live API closed (${code})`), { code });
+                  failBeforeSetup(err);
+                  return;
+                }
+
+                // Active session closed unexpectedly mid-conversation
+                isLiveActive = false;
+                isSetupComplete = false;
+                if (liveSession === sessionRef) {
+                  liveSession = null;
+                }
+
+                if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) return;
+
+                if (code === 1000) {
+                  safeWsSend(clientWs, {
+                    type: 'error',
+                    authStatus: keyManager.getPublicState().status,
+                    error: {
+                      code: 'LIVE_SESSION_CLOSED',
+                      message: 'ARAVAN Live session ended. Tap the mic to reconnect.',
+                    },
+                  });
+                  return;
+                }
+
+                // Report mid-session failure so primary -> backup failover activates smoothly
+                const classified = keyManager.reportFailure(slot, { code, message: reason });
+
+                if (midSessionReconnectCount < MAX_MID_SESSION_RECONNECTS) {
+                  midSessionReconnectCount++;
+                  sentInitialContextToLive = false; // Re-inject memory & conversation recap cleanly on next turn
+                  const authAfterReport = keyManager.getPublicState();
+
+                  console.log(
+                    `[ARAVAN Server] Auto-recovering/failing over Live session (attempt ${midSessionReconnectCount}/${MAX_MID_SESSION_RECONNECTS}, status=${authAfterReport.status})...`
+                  );
+
+                  safeWsSend(clientWs, {
+                    type: 'reconnecting',
+                    code,
+                    authStatus:
+                      authAfterReport.status === 'BOTH KEYS FAILED'
+                        ? 'CHECKING CONNECTION'
+                        : authAfterReport.status,
+                    reason:
+                      classified.category === 'auth' || classified.category === 'quota'
+                        ? 'Switching Gemini authentication cleanly and resuming session...'
+                        : `Live session interrupted (${reason}). Reconnecting automatically...`,
+                  });
+
+                  const waitMs =
+                    classified.category === 'transient'
+                      ? Math.min(2000, 400 * midSessionReconnectCount)
+                      : 150;
+                  await new Promise((r) => setTimeout(r, waitMs));
+
+                  if (!isClientClosed && clientWs.readyState === WebSocket.OPEN) {
+                    const recovered = await establishLiveSession();
+                    if (recovered) {
+                      console.log('[ARAVAN Server] Live session recovered cleanly.');
+                      return;
+                    }
                   }
                 }
-              } catch (msgErr: any) {
-                console.warn('[ARAVAN Server] Error dispatching message to client:', msgErr?.message);
-              }
-            },
-            onerror: (err: any) => {
-              const errorMsg = err?.message || (typeof err === 'string' ? err : 'Unknown Live API error');
-              console.error('[ARAVAN Server Live API Error]:', errorMsg);
-            },
-            onclose: async (event: any) => {
-              const code = event?.code || 1000;
-              const reason = event?.reason || 'Session ended';
-              console.log(`[ARAVAN Server] Live API session closed: code=${code}, reason=${reason}`);
-              isLiveActive = false;
-              isSetupComplete = false;
 
-              if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) return;
-
-              // Do not auto-recover on normal close (1000) or policy/auth failure (1008)
-              if (code !== 1000 && code !== 1008 && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
-                reconnectAttempts++;
-                console.log(`[ARAVAN Server] Auto-recovering Live session (attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})...`);
+                const finalAuth = keyManager.getPublicState();
                 safeWsSend(clientWs, {
-                  type: 'reconnecting',
-                  code,
-                  reason: `Live session interrupted (${reason}). Reconnecting automatically...`,
+                  type: 'error',
+                  authStatus: finalAuth.status,
+                  error: {
+                    code: finalAuth.status === 'BOTH KEYS FAILED' ? 'BOTH_KEYS_FAILED' : code === 1011 ? 'LIVE_INTERNAL_ERROR' : 'VOICE_AUTH_ERROR',
+                    message:
+                      finalAuth.status === 'BOTH KEYS FAILED'
+                        ? keyManager.formatBothKeysFailedMessage(classified)
+                        : code === 1011
+                        ? 'ARAVAN Live API session momentarily interrupted. Tap the mic to resume.'
+                        : `Gemini Live rejected session (${reason}).`,
+                  },
                 });
-
-                const backoffMs = Math.min(2500, 400 * Math.pow(1.5, reconnectAttempts));
-                await new Promise((r) => setTimeout(r, backoffMs));
-                if (!isClientClosed && clientWs.readyState === WebSocket.OPEN) {
-                  const recovered = await establishLiveSession();
-                  if (recovered) {
-                    console.log('[ARAVAN Server] Live session recovered successfully.');
-                    return;
-                  }
-                }
-              }
-
-              // Retries exhausted, auth failed (1008), or normal close: notify client with exact reason
-              safeWsSend(clientWs, {
-                type: 'error',
-                error: {
-                  code: code === 1008 ? 'VOICE_AUTH_ERROR' : code === 1011 ? 'LIVE_INTERNAL_ERROR' : 'LIVE_SESSION_CLOSED',
-                  message:
-                    code === 1008
-                      ? `Gemini Live rejected session (${reason}).`
-                      : code === 1011
-                      ? 'ARAVAN Live API session momentarily interrupted. Tap the mic or speaking mode to resume.'
-                      : 'ARAVAN Live session ended. Tap the mic to reconnect.',
-                },
-              });
+              },
             },
-          },
-        });
+          })
+          .then((sess) => {
+            sessionRef = sess;
+            if (staleSession || isClientClosed) {
+              try {
+                sess.close();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            if (pendingSetupComplete && !setupSettled) {
+              console.log('[ARAVAN Server] Gemini Live session resolved after setup complete.');
+              markSetupSucceeded();
+            }
+          })
+          .catch((connectErr) => {
+            failBeforeSetup(connectErr);
+          });
+      });
+    }
 
-        isLiveActive = true;
-        isSetupComplete = true;
-        reconnectAttempts = 0;
-        console.log(`[ARAVAN Server] Live session established with voice: ${ARAVAN_VOICE}`);
+    async function establishLiveSession(): Promise<boolean> {
+      if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) return false;
+      if (isEstablishingSession) return false;
 
-        emitConnectedOnce();
-
-        while (pendingClientMessages.length > 0) {
-          const queuedMsg = pendingClientMessages.shift();
-          dispatchClientMessage(queuedMsg);
+      isEstablishingSession = true;
+      try {
+        const initial = await keyManager.selectPreferredSlotForNewRequest();
+        if (!initial) {
+          lastClassifiedConnectError = undefined;
+          lastConnectErrorMessage = keyManager.formatBothKeysFailedMessage();
+          return false;
         }
 
-        return true;
-      } catch (connectError: any) {
-        const errMsg = connectError?.message || String(connectError || 'Unknown Live API connection error');
-        lastConnectErrorMessage = errMsg;
-        console.error('[ARAVAN Server] Error establishing Live API connection:', errMsg);
+        const candidateSlots: KeySlot[] = [initial.slot];
+        const alternateSlot: KeySlot = initial.slot === 'primary' ? 'backup' : 'primary';
+        const alternateKey = keyManager.getKeyForSlot(alternateSlot);
+        if (alternateKey && alternateKey !== initial.key) {
+          candidateSlots.push(alternateSlot);
+        }
+
+        for (let i = 0; i < candidateSlots.length; i++) {
+          if (isClientClosed || clientWs.readyState !== WebSocket.OPEN) return false;
+          const slot = candidateSlots[i];
+          const apiKey = keyManager.getKeyForSlot(slot);
+          if (!apiKey) continue;
+
+          // Controlled retry once on transient errors before switching keys
+          const maxAttemptsForSlot = 2;
+          for (let attempt = 1; attempt <= maxAttemptsForSlot; attempt++) {
+            try {
+              if (i > 0) {
+                safeWsSend(clientWs, {
+                  type: 'reconnecting',
+                  authStatus: 'CHECKING CONNECTION',
+                  reason: `Switching to ${slot} Gemini key...`,
+                });
+              }
+              await connectAttemptForSlot(slot, apiKey);
+              return true;
+            } catch (connectErr: any) {
+              const classified = keyManager.classifyError(connectErr);
+              lastClassifiedConnectError = classified;
+              lastConnectErrorMessage = classified.message;
+
+              // Do not switch keys on client/invalid-request/unsupported-model errors
+              if (!classified.shouldFailover) {
+                console.error(`[ARAVAN Server] Non-failover Live connection error on ${slot}:`, classified.message);
+                return false;
+              }
+
+              if (classified.shouldRetryTransient && attempt < maxAttemptsForSlot) {
+                console.warn(`[ARAVAN Server] Transient Live error on ${slot} (attempt ${attempt}), retrying before failover...`);
+                await new Promise((r) => setTimeout(r, 400));
+                continue;
+              }
+
+              console.warn(
+                `[ARAVAN Server] ${slot.toUpperCase()} Live connection failed (${classified.category}): ${classified.message}`
+              );
+              keyManager.reportFailure(slot, connectErr);
+              break;
+            }
+          }
+        }
+
         return false;
+      } finally {
+        isEstablishingSession = false;
       }
     }
 
@@ -889,8 +1398,8 @@ async function startServer() {
     clientWs.on('message', async (data: any) => {
       try {
         const msg = JSON.parse(data.toString());
-        if (!isLiveActive || !liveSession) {
-          // Drop stale raw audio chunks while establishing connection to avoid burst-flooding Live API
+        if (!isLiveActive || !liveSession || !isSetupComplete) {
+          // Drop stale raw audio chunks while establishing/failing over connection
           if (msg.type === 'audio') {
             return;
           }
@@ -908,25 +1417,26 @@ async function startServer() {
     clientWs.on('close', () => {
       console.log('[ARAVAN Server] Client WebSocket closed. Cleaning up Live session.');
       isClientClosed = true;
-      isLiveActive = false;
-      if (liveSession) {
-        try {
-          liveSession.close();
-        } catch {
-          // ignore
-        }
-        liveSession = null;
-      }
+      unsubscribeAuth();
+      closeActiveLiveSession();
     });
 
-    // Initiate initial Live connection
+    // Initiate initial Live connection (Primary preferred, seamless Backup failover if needed)
     const ok = await establishLiveSession();
     if (!ok && !isClientClosed && clientWs.readyState === WebSocket.OPEN) {
+      const authState = keyManager.getPublicState();
+      const errorCode = authState.status === 'BOTH KEYS FAILED' ? 'BOTH_KEYS_FAILED' : 'VOICE_UNAVAILABLE';
+      const errorMessage =
+        authState.status === 'BOTH KEYS FAILED'
+          ? keyManager.formatBothKeysFailedMessage(lastClassifiedConnectError)
+          : lastConnectErrorMessage || 'ARAVAN voice unavailable. Please reconnect.';
+
       safeWsSend(clientWs, {
         type: 'error',
+        authStatus: authState.status,
         error: {
-          code: 'VOICE_UNAVAILABLE',
-          message: lastConnectErrorMessage || 'ARAVAN voice unavailable. Please reconnect.',
+          code: errorCode,
+          message: errorMessage,
         },
       });
       try {
@@ -938,7 +1448,11 @@ async function startServer() {
   });
 
   // Vite middleware in development vs static serving in production
-  if (process.env.NODE_ENV !== 'production') {
+  const isProductionBuild =
+    process.env.NODE_ENV === 'production' || Boolean(process.argv[1]?.endsWith('server.cjs'));
+
+  if (!isProductionBuild) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

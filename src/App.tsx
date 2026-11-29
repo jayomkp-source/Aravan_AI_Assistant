@@ -69,6 +69,7 @@ function ARAVANCore() {
     followUpSuggestions,
     timeDiagnostics,
     glowDiagnostics,
+    authStatus,
     connect,
     unlockAudio,
     disconnect,
@@ -650,6 +651,7 @@ function ARAVANCore() {
         lastAudioError={lastAudioError}
         timeDiagnostics={timeDiagnostics}
         glowDiagnostics={glowDiagnostics}
+        authStatus={authStatus}
         onTestConnection={() => connect({ enableMic: false })}
       />
 
@@ -735,6 +737,7 @@ function ARAVANCore() {
         packetsReceived={stats.packetsReceived}
         timeDiagnostics={timeDiagnostics}
         glowDiagnostics={glowDiagnostics}
+        authStatus={authStatus}
       />
     </div>
   );

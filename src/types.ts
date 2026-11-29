@@ -6,6 +6,12 @@ export type VoiceState = 'disconnected' | 'connecting' | 'listening' | 'thinking
 export type MessageRole = 'user' | 'assistant';
 export type InteractionMode = 'voice-text' | 'voice-only';
 export type GlowLevel = 'dim' | 'normal' | 'surge' | 'hyper' | 'off';
+export type AuthKeyStatus =
+  | 'PRIMARY ACTIVE'
+  | 'BACKUP ACTIVE'
+  | 'CHECKING CONNECTION'
+  | 'PRIMARY RECOVERING'
+  | 'BOTH KEYS FAILED';
 
 export interface ConversationMessage {
   id: string;
@@ -37,7 +43,7 @@ export interface LiveClientMessage {
 }
 
 export interface LiveServerMessage {
-  type: 'connected' | 'audio' | 'interrupted' | 'tool_call' | 'transcription' | 'error' | 'turn_complete' | 'reconnecting';
+  type: 'connected' | 'audio' | 'interrupted' | 'tool_call' | 'transcription' | 'error' | 'turn_complete' | 'reconnecting' | 'auth_status';
   audio?: string; // base64 PCM 24kHz
   text?: string;
   sender?: 'user' | 'model';
@@ -46,6 +52,7 @@ export interface LiveServerMessage {
   isStreaming?: boolean;
   voice?: string;
   model?: string;
+  authStatus?: AuthKeyStatus;
   toolCall?: ToolCallPayload;
   code?: number;
   reason?: string;
