@@ -3,6 +3,7 @@ import { ConversationMessage } from '../types';
 import { Trash2, Send, Mic, MicOff, MessageSquare, Brain } from 'lucide-react';
 import { MessageBubble } from './MessageBubble';
 import { CapabilityCard } from './CapabilityCard';
+import { useTheme, hexToRgba } from '../context/ThemeContext';
 
 interface ConversationPanelProps {
   messages: ConversationMessage[];
@@ -15,19 +16,18 @@ interface ConversationPanelProps {
 
 export const ConversationPanel: React.FC<ConversationPanelProps> = ({
   messages,
-  voiceState,
   onClear,
   onSendMessage,
   onToggleMic,
   isMicActive,
 }) => {
+  const { effectiveUiAccent, effectiveUiSecondary } = useTheme();
   const [activeTab, setActiveTab] = useState<'chat' | 'capabilities'>('chat');
   const [inputText, setInputText] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const isAutoScrollRef = useRef(true);
 
-  // Auto-scroll on new messages
   useEffect(() => {
     if (isAutoScrollRef.current && bottomRef.current) {
       bottomRef.current.scrollIntoView({ behavior: 'smooth' });
@@ -51,19 +51,33 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
   return (
     <aside className="w-full flex flex-col gap-4 select-none">
       {/* 1. Main Conversation / Capability Glass Card */}
-      <div className="flex-1 flex flex-col bg-[#09071c]/75 backdrop-blur-2xl border border-zinc-800/80 rounded-2xl overflow-hidden shadow-2xl shadow-purple-950/20">
+      <div
+        className="flex-1 flex flex-col bg-[#09071c]/75 backdrop-blur-2xl border rounded-2xl overflow-hidden shadow-2xl transition-all duration-300"
+        style={{
+          borderColor: hexToRgba(effectiveUiAccent, 0.28),
+          boxShadow: `0 20px 50px ${hexToRgba(effectiveUiSecondary, 0.14)}`,
+        }}
+      >
         {/* Header with Switcher Tabs */}
-        <div className="px-3.5 py-2.5 border-b border-zinc-800/60 flex items-center justify-between bg-zinc-950/50">
+        <div
+          className="px-3.5 py-2.5 border-b flex items-center justify-between bg-zinc-950/50"
+          style={{ borderColor: hexToRgba(effectiveUiAccent, 0.18) }}
+        >
           <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-900/80 border border-zinc-800">
             <button
               onClick={() => setActiveTab('chat')}
               className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-mono font-semibold transition-all ${
                 activeTab === 'chat'
-                  ? 'bg-zinc-800 text-white shadow-sm ring-1 ring-cyan-500/40'
+                  ? 'bg-zinc-800 text-white shadow-sm'
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
+              style={
+                activeTab === 'chat'
+                  ? { boxShadow: `0 0 0 1px ${hexToRgba(effectiveUiAccent, 0.45)}` }
+                  : undefined
+              }
             >
-              <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
+              <MessageSquare className="w-3.5 h-3.5" style={{ color: effectiveUiAccent }} />
               <span>CHAT {messages.length > 0 && `(${messages.length})`}</span>
             </button>
             <button
@@ -113,7 +127,7 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
             </div>
 
             {/* Quick Suggestion Pills */}
-            <div className="px-3 py-2 border-t border-zinc-850/60 bg-zinc-950/40 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+            <div className="px-3 py-2 border-t border-zinc-800/60 bg-zinc-950/40 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
               {[
                 'Who built you?',
                 'What time is it?',
@@ -125,14 +139,14 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                   key={i}
                   type="button"
                   onClick={() => onSendMessage(pill)}
-                  className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-cyan-300 transition-colors whitespace-nowrap"
+                  className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white transition-colors whitespace-nowrap"
                 >
                   +{pill}
                 </button>
               ))}
             </div>
 
-            {/* Input Bar (Reference Screenshot Match) */}
+            {/* Input Bar */}
             <form
               onSubmit={handleSend}
               className="p-2.5 border-t border-zinc-800/60 bg-zinc-950/60 flex items-center gap-2"
@@ -143,22 +157,30 @@ export const ConversationPanel: React.FC<ConversationPanelProps> = ({
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder="Type a message or command..."
-                  className="w-full bg-zinc-900/60 border border-zinc-800 focus:border-cyan-500/60 rounded-xl pl-3.5 pr-8 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-cyan-500/40 transition-all font-sans"
+                  className="w-full bg-zinc-900/60 border border-zinc-800 rounded-xl pl-3.5 pr-8 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none aravan-theme-focus transition-all font-sans"
                 />
                 <button
                   type="button"
                   onClick={onToggleMic}
-                  className="absolute right-2 text-zinc-400 hover:text-cyan-300 transition-colors"
+                  className="absolute right-2 text-zinc-400 hover:text-white transition-colors"
                   title={isMicActive ? 'Mute microphone' : 'Unmute microphone'}
                 >
-                  {isMicActive ? <Mic className="w-3.5 h-3.5 text-cyan-400" /> : <MicOff className="w-3.5 h-3.5 text-zinc-500" />}
+                  {isMicActive ? (
+                    <Mic className="w-3.5 h-3.5" style={{ color: effectiveUiAccent }} />
+                  ) : (
+                    <MicOff className="w-3.5 h-3.5 text-zinc-500" />
+                  )}
                 </button>
               </div>
 
               <button
                 type="submit"
                 disabled={!inputText.trim()}
-                className="w-8 h-8 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white flex items-center justify-center disabled:opacity-40 disabled:pointer-events-none transition-all shadow-md shadow-cyan-900/30 shrink-0"
+                className="w-8 h-8 rounded-xl text-zinc-950 flex items-center justify-center disabled:opacity-40 disabled:pointer-events-none transition-all shadow-md shrink-0 hover:brightness-110"
+                style={{
+                  background: `linear-gradient(135deg, ${effectiveUiAccent}, ${effectiveUiSecondary})`,
+                  boxShadow: `0 4px 14px ${hexToRgba(effectiveUiAccent, 0.3)}`,
+                }}
                 title="Send message to ARAVAN"
               >
                 <Send className="w-3.5 h-3.5 stroke-[2.5]" />

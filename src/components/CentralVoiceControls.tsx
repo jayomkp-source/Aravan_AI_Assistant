@@ -24,7 +24,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
-import { useTheme } from '../context/ThemeContext';
+import { useTheme, hexToRgba } from '../context/ThemeContext';
 import { AudioReactiveCore } from '../audio/AudioReactiveCore';
 
 interface CentralVoiceControlsProps {
@@ -48,19 +48,15 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
   voiceState,
   micVolume,
   speakerVolume,
-  glowLevel = 'surge',
-  onGlowLevelChange,
   stopListeningWhileSpeaking = true,
   onToggleStopListeningWhileSpeaking,
   onToggleConnection,
   onInterrupt,
   onActiveTalkingToggle,
-  onSetStandby,
-  isMicActive = false,
   isMicMuted = false,
   onToggleMicMute,
 }) => {
-  const { currentTheme } = useTheme();
+  const { effectiveUiAccent, effectiveUiSecondary } = useTheme();
   const [isTestVocalizing, setIsTestVocalizing] = useState(false);
 
   const isDisconnected = voiceState === 'disconnected';
@@ -71,10 +67,8 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
 
   const activeVol = isSpeaking ? speakerVolume || 0.6 : isListening ? micVolume : 0;
 
-  // Waveform heights
   const waveHeights = [18, 40, 65, 95, 80, 50, 85, 55, 70, 35, 22];
 
-  // Natural conversational Charon voice test phrases (English & Hinglish)
   const CHARON_VOICE_SAMPLES = [
     "Hey boss, I'm right here and ready. My voice and jaw sync are working smoothly.",
     "Kese ho boss? Awaaz bilkul clear aa rahi hai na? Batao aaj kya kaam karna hai.",
@@ -103,34 +97,12 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
     );
   };
 
-  const handleStandby = () => {
-    if (isSpeaking) {
-      AudioReactiveCore.getInstance().stopSpeaking();
-      setIsTestVocalizing(false);
-    }
-    if (onSetStandby) {
-      onSetStandby();
-    } else if (!isDisconnected) {
-      onToggleConnection();
-    }
-  };
-
-  const handleCycleGlow = () => {
-    const order: GlowLevel[] = ['dim', 'normal', 'surge', 'hyper', 'off'];
-    const currentIndex = order.indexOf(glowLevel as GlowLevel);
-    const nextLevel = order[currentIndex >= 0 ? (currentIndex + 1) % order.length : 2];
-    if (onGlowLevelChange) {
-      onGlowLevelChange(nextLevel);
-    }
-  };
-
   return (
     <div className="w-full max-w-2xl mx-auto flex flex-col items-center justify-center space-y-2 select-none py-1">
       {/* 1. Concise Voice & Mechanics Bar */}
       <div className="w-full flex items-center justify-between gap-2 sm:gap-3 px-2 sm:px-4 flex-wrap sm:flex-nowrap">
         {/* Status & Mic Toggle */}
         <div className="flex items-center gap-2">
-          {/* Main Audio Toggle Pill */}
           <button
             onClick={() => {
               if (isDisconnected) {
@@ -140,26 +112,40 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
               }
             }}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono font-semibold transition-all shadow-md ${
-              isListening
-                ? 'bg-cyan-950/70 border-cyan-500/60 text-cyan-300 ring-1 ring-cyan-500/40 shadow-cyan-950/40'
-                : isSpeaking
-                ? 'bg-violet-950/70 border-violet-500/60 text-violet-300 shadow-violet-950/40'
-                : isConnecting
+              isConnecting
                 ? 'bg-amber-950/60 border-amber-500/50 text-amber-300 animate-pulse'
                 : isMicMuted
                 ? 'bg-rose-950/60 border-rose-500/60 text-rose-300'
-                : 'bg-zinc-900/80 hover:bg-zinc-850 border-zinc-800 text-zinc-300 hover:text-white'
+                : !isListening && !isSpeaking
+                ? 'bg-zinc-900/80 hover:bg-zinc-850 border-zinc-800 text-zinc-300 hover:text-white'
+                : ''
             }`}
+            style={
+              isListening
+                ? {
+                    backgroundColor: hexToRgba(effectiveUiAccent, 0.16),
+                    borderColor: hexToRgba(effectiveUiAccent, 0.55),
+                    color: effectiveUiAccent,
+                    boxShadow: `0 0 14px ${hexToRgba(effectiveUiAccent, 0.2)}`,
+                  }
+                : isSpeaking
+                ? {
+                    backgroundColor: hexToRgba(effectiveUiSecondary, 0.18),
+                    borderColor: hexToRgba(effectiveUiSecondary, 0.55),
+                    color: effectiveUiSecondary,
+                  }
+                : undefined
+            }
             title={isDisconnected ? "Connect Audio & Enable Microphone" : isMicMuted ? "Unmute Microphone" : "Mute Microphone"}
           >
             {isListening ? (
               <>
-                <Mic className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
+                <Mic className="w-3.5 h-3.5 animate-pulse" style={{ color: effectiveUiAccent }} />
                 <span>LISTENING</span>
               </>
             ) : isSpeaking ? (
               <>
-                <Radio className="w-3.5 h-3.5 text-violet-400 animate-pulse" />
+                <Radio className="w-3.5 h-3.5 animate-pulse" style={{ color: effectiveUiSecondary }} />
                 <span>VOCALIZING</span>
               </>
             ) : isConnecting ? (
@@ -185,12 +171,20 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
             onClick={handleTriggerActiveTalking}
             className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-mono font-medium transition-all ${
               isSpeaking
-                ? 'bg-violet-950/80 border-violet-500/80 text-violet-200 animate-pulse'
+                ? 'text-white animate-pulse'
                 : 'bg-zinc-950/80 hover:bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
             }`}
+            style={
+              isSpeaking
+                ? {
+                    backgroundColor: hexToRgba(effectiveUiSecondary, 0.22),
+                    borderColor: hexToRgba(effectiveUiSecondary, 0.65),
+                  }
+                : undefined
+            }
             title="Trigger test vocalization to inspect mandible jaw lip-sync"
           >
-            <MessageSquareQuote className="w-3.5 h-3.5 text-cyan-400" />
+            <MessageSquareQuote className="w-3.5 h-3.5" style={{ color: effectiveUiAccent }} />
             <span className="hidden sm:inline">{isSpeaking ? 'Speaking...' : 'Test Speech'}</span>
           </button>
         </div>
@@ -204,9 +198,9 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
               style={{
                 height: `${Math.max(15, isSpeaking || isListening ? Math.min(100, h * (0.3 + activeVol * 0.9)) : 15)}%`,
                 backgroundColor: isSpeaking
-                  ? '#C026FF'
+                  ? effectiveUiSecondary
                   : isListening
-                  ? currentTheme.accent
+                  ? effectiveUiAccent
                   : '#52525b',
                 opacity: isSpeaking || isListening ? 1 : 0.4,
               }}
@@ -218,15 +212,22 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
         <button
           onClick={onToggleStopListeningWhileSpeaking}
           className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-medium transition-all ${
-            stopListeningWhileSpeaking
-              ? 'bg-cyan-950/60 border-cyan-500/50 text-cyan-300'
-              : 'bg-zinc-950/80 border-zinc-800 text-zinc-500 hover:text-zinc-400'
+            !stopListeningWhileSpeaking ? 'bg-zinc-950/80 border-zinc-800 text-zinc-500 hover:text-zinc-400' : ''
           }`}
+          style={
+            stopListeningWhileSpeaking
+              ? {
+                  backgroundColor: hexToRgba(effectiveUiAccent, 0.14),
+                  borderColor: hexToRgba(effectiveUiAccent, 0.45),
+                  color: effectiveUiAccent,
+                }
+              : undefined
+          }
           title="Echo-Shield stops mic capture during speech replies to avoid feedback"
         >
           {stopListeningWhileSpeaking ? (
             <>
-              <Shield className="w-3 h-3 text-cyan-400" />
+              <Shield className="w-3 h-3" style={{ color: effectiveUiAccent }} />
               <span>Shield ON</span>
             </>
           ) : (
@@ -240,33 +241,36 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
 
       {/* 2. Central Push-to-Talk / Wake Voice Controls Row */}
       <div className="w-full flex items-center justify-center gap-4 py-1">
-        {/* Center: Glowing Microphone Button */}
         <div className="relative flex items-center justify-center">
           {(isListening || isSpeaking) && (
             <div
-              className="absolute -inset-3 rounded-full border border-cyan-400/40 animate-ping pointer-events-none"
-              style={{ animationDuration: '3s' }}
+              className="absolute -inset-3 rounded-full border animate-ping pointer-events-none"
+              style={{ animationDuration: '3s', borderColor: hexToRgba(effectiveUiAccent, 0.45) }}
             />
           )}
           <div
-            className={`absolute -inset-1.5 rounded-full blur-md opacity-75 transition-all ${
-              isSpeaking
-                ? 'bg-gradient-to-r from-violet-600 to-cyan-400'
+            className="absolute -inset-1.5 rounded-full blur-md opacity-75 transition-all"
+            style={{
+              background: isSpeaking
+                ? `linear-gradient(90deg, ${effectiveUiSecondary}, ${effectiveUiAccent})`
                 : isListening
-                ? 'bg-cyan-500'
-                : 'bg-zinc-700/40'
-            }`}
+                ? effectiveUiAccent
+                : 'rgba(63, 63, 70, 0.4)',
+            }}
           />
 
           <button
             onClick={isSpeaking ? onInterrupt : onToggleConnection}
             className={`relative w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center transition-all duration-300 shadow-2xl focus:outline-none ${
-              isDisconnected || isError
-                ? 'bg-gradient-to-tr from-cyan-600 to-violet-700 hover:from-cyan-500 hover:to-violet-600 text-white shadow-cyan-900/50 hover:scale-105'
-                : isSpeaking
-                ? 'bg-gradient-to-tr from-violet-600 to-pink-600 hover:from-violet-500 hover:to-pink-500 text-white shadow-violet-900/60 animate-pulse'
-                : 'bg-gradient-to-tr from-cyan-500 to-violet-600 text-white shadow-cyan-950/60 ring-2 ring-cyan-400/70'
+              isDisconnected || isError ? 'hover:scale-105' : isSpeaking ? 'animate-pulse' : ''
             }`}
+            style={{
+              background: isSpeaking
+                ? `linear-gradient(45deg, ${effectiveUiSecondary}, #EC4899)`
+                : `linear-gradient(45deg, ${effectiveUiAccent}, ${effectiveUiSecondary})`,
+              boxShadow: `0 10px 28px ${hexToRgba(effectiveUiAccent, 0.35)}`,
+              border: isListening ? `2px solid ${effectiveUiAccent}` : undefined,
+            }}
             title={
               isSpeaking
                 ? 'Interrupt ARAVAN'
@@ -278,11 +282,11 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
             {isSpeaking ? (
               <Volume2 className="w-6 h-6 text-white animate-bounce" />
             ) : isListening ? (
-              <Mic className="w-6 h-6 text-white stroke-[2.5]" />
+              <Mic className="w-6 h-6 text-zinc-950 stroke-[2.5]" />
             ) : isConnecting ? (
               <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
             ) : (
-              <Mic className="w-6 h-6 text-white" />
+              <Mic className="w-6 h-6 text-zinc-950" />
             )}
           </button>
         </div>
@@ -293,21 +297,30 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
         <div className="text-xs font-medium text-zinc-400">
           {isListening && (
             <div className="flex flex-col items-center gap-1.5">
-              <span className="flex items-center gap-2 text-cyan-300 font-semibold text-xs tracking-wide">
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+              <span
+                className="flex items-center gap-2 font-semibold text-xs tracking-wide"
+                style={{ color: effectiveUiAccent }}
+              >
+                <span
+                  className="w-2 h-2 rounded-full animate-ping"
+                  style={{ backgroundColor: effectiveUiAccent }}
+                />
                 ARAVAN IS LISTENING TO YOUR SPEECH · SPEAK FREELY
               </span>
               <div className="w-52 h-1.5 rounded-full bg-zinc-800 overflow-hidden flex items-center shadow-inner">
                 <div
-                  className="h-full bg-gradient-to-r from-cyan-400 via-emerald-400 to-amber-300 transition-all duration-75 rounded-full"
-                  style={{ width: `${Math.min(100, Math.max(12, micVolume * 140))}%` }}
+                  className="h-full transition-all duration-75 rounded-full"
+                  style={{
+                    width: `${Math.min(100, Math.max(12, micVolume * 140))}%`,
+                    background: `linear-gradient(90deg, ${effectiveUiAccent}, ${effectiveUiSecondary})`,
+                  }}
                 />
               </div>
             </div>
           )}
           {isSpeaking && (
             <span>
-              ARAVAN is <span className="text-violet-400 font-semibold">vocalizing</span>... mic muted to avoid echo feedback
+              ARAVAN is <span className="font-semibold" style={{ color: effectiveUiSecondary }}>vocalizing</span>... mic muted to avoid echo feedback
             </span>
           )}
           {isConnecting && (
@@ -317,7 +330,7 @@ export const CentralVoiceControls: React.FC<CentralVoiceControlsProps> = ({
           )}
           {(isDisconnected || isError) && (
             <span className="text-zinc-400 flex items-center justify-center gap-2 flex-wrap">
-              <span className="text-cyan-400 font-medium">● Audio Ready:</span>
+              <span className="font-medium" style={{ color: effectiveUiAccent }}>● Audio Ready:</span>
               <span>Tap the central microphone to speak with ARAVAN</span>
             </span>
           )}

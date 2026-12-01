@@ -12,12 +12,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScreenShareState, ScreenAnalysisMode } from '../types';
 import { ScreenVisionManager } from '../services/ScreenVisionManager';
+import { useTheme, hexToRgba } from '../context/ThemeContext';
 import {
-  Monitor,
   Eye,
   Minimize2,
   Maximize2,
-  Square,
   Sparkles,
   FileText,
   Search,
@@ -25,6 +24,7 @@ import {
   Bug,
   RefreshCw,
   X,
+  Square,
 } from 'lucide-react';
 
 interface ScreenSharePreviewProps {
@@ -32,6 +32,7 @@ interface ScreenSharePreviewProps {
 }
 
 export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({ onStopSharing }) => {
+  const { effectiveUiAccent, effectiveUiSecondary } = useTheme();
   const [visionState, setVisionState] = useState<ScreenShareState>('SCREEN_OFF');
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -50,11 +51,20 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({ onStopSh
   }, [visionManager]);
 
   useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.play().catch(() => {});
+    const video = videoRef.current;
+    if (!video) return;
+    if (stream && visionState === 'SCREEN_ACTIVE') {
+      video.srcObject = stream;
+      video.play().catch(() => {});
+    } else {
+      video.srcObject = null;
     }
-  }, [stream, isMinimized]);
+    return () => {
+      if (video) {
+        video.srcObject = null;
+      }
+    };
+  }, [stream, visionState, isMinimized]);
 
   if (visionState !== 'SCREEN_ACTIVE' || !stream) {
     return null;
@@ -80,24 +90,45 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({ onStopSh
         isMinimized ? 'w-64' : 'w-80 sm:w-96'
       }`}
     >
-      <div className="bg-zinc-950/90 border border-cyan-500/40 rounded-2xl shadow-2xl backdrop-blur-xl overflow-hidden ring-1 ring-cyan-500/20">
-        {/* Header bar matching Section 54 / Patch Spec */}
-        <div className="flex items-center justify-between px-3 py-2 bg-gradient-to-r from-cyan-950/50 via-purple-950/40 to-zinc-950/90 border-b border-zinc-800/80">
+      <div
+        className="bg-zinc-950/90 border rounded-2xl shadow-2xl backdrop-blur-xl overflow-hidden"
+        style={{
+          borderColor: hexToRgba(effectiveUiAccent, 0.48),
+          boxShadow: `0 18px 40px ${hexToRgba(effectiveUiAccent, 0.18)}`,
+        }}
+      >
+        {/* Header bar */}
+        <div
+          className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80"
+          style={{
+            background: `linear-gradient(90deg, ${hexToRgba(effectiveUiAccent, 0.18)}, ${hexToRgba(effectiveUiSecondary, 0.16)}, rgba(9,9,11,0.92))`,
+          }}
+        >
           <div className="flex items-center gap-2">
             <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-500" />
+              <span
+                className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75"
+                style={{ backgroundColor: effectiveUiAccent }}
+              />
+              <span
+                className="relative inline-flex rounded-full h-2.5 w-2.5"
+                style={{ backgroundColor: effectiveUiAccent }}
+              />
             </span>
             <div className="flex items-center gap-1.5">
-              <Eye className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="text-[11px] font-mono font-bold tracking-wider text-cyan-300 uppercase">
-                SCREEN VISION
+              <Eye className="w-3.5 h-3.5" style={{ color: effectiveUiAccent }} />
+              <span
+                className="text-[11px] font-mono font-bold tracking-wider uppercase"
+                style={{ color: effectiveUiAccent }}
+              >
+                SCREEN VISION ACTIVE
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={() => setIsMinimized(!isMinimized)}
               className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
               title={isMinimized ? 'Expand preview' : 'Minimize preview'}
@@ -105,9 +136,19 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({ onStopSh
               {isMinimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
             </button>
             <button
+              type="button"
               onClick={onStopSharing}
-              className="p-1 rounded-lg hover:bg-rose-950/80 border border-rose-500/30 text-rose-300 hover:text-rose-100 transition-colors flex items-center justify-center"
-              title="Stop Sharing [×]"
+              className="px-2 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900/90 border border-rose-500/40 text-rose-200 hover:text-white transition-colors flex items-center gap-1 text-[10px] font-mono font-bold"
+              title="Stop Screen Vision"
+            >
+              <Square className="w-2.5 h-2.5 fill-current" />
+              <span>Stop</span>
+            </button>
+            <button
+              type="button"
+              onClick={onStopSharing}
+              className="p-1 rounded-lg hover:bg-rose-950/80 text-rose-300 hover:text-rose-100 transition-colors flex items-center justify-center"
+              title="Close & Stop Screen Vision"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -119,14 +160,19 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({ onStopSh
           <div className="px-3 py-2 flex items-center justify-between text-xs text-zinc-300 bg-zinc-900/40">
             <span className="text-[11px] text-zinc-400 font-mono">ARAVAN Vision Active</span>
             <button
+              type="button"
               onClick={() => handleTriggerAnalysis()}
               disabled={isAnalyzing}
-              className="px-2.5 py-1 rounded-lg bg-cyan-950/80 border border-cyan-500/50 text-cyan-300 text-[10px] font-mono font-semibold hover:bg-cyan-900/60 flex items-center gap-1"
+              className="px-2.5 py-1 rounded-lg bg-zinc-900 border text-[10px] font-mono font-semibold hover:brightness-110 flex items-center gap-1"
+              style={{
+                borderColor: hexToRgba(effectiveUiAccent, 0.5),
+                color: effectiveUiAccent,
+              }}
             >
               {isAnalyzing ? (
-                <RefreshCw className="w-3 h-3 animate-spin text-cyan-400" />
+                <RefreshCw className="w-3 h-3 animate-spin" />
               ) : (
-                <Sparkles className="w-3 h-3 text-cyan-400" />
+                <Sparkles className="w-3 h-3" />
               )}
               <span>Analyze</span>
             </button>

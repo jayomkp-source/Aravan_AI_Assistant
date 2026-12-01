@@ -26,7 +26,7 @@ export const ColorStudioView: React.FC<ColorStudioViewProps> = ({
   onGlowLevelChange,
   onSelectAction,
 }) => {
-  const { currentTheme, setTheme, applyTargets, toggleApplyTarget } = useTheme();
+  const { currentTheme, effectiveUiAccent, setTheme, applyTargets, toggleApplyTarget, resetVisualSettings } = useTheme();
 
   const GLOW_LEVELS: { id: GlowLevel; label: string; desc: string; icon: React.ElementType }[] = [
     { id: 'dim', label: 'Dim', desc: 'Stealth low-light mode', icon: Eye },
@@ -59,9 +59,9 @@ export const ColorStudioView: React.FC<ColorStudioViewProps> = ({
           <div
             className="w-10 h-10 rounded-xl flex items-center justify-center border shadow-lg"
             style={{
-              backgroundColor: `${currentTheme.accent}20`,
-              borderColor: `${currentTheme.accent}60`,
-              color: currentTheme.accent,
+              backgroundColor: `${effectiveUiAccent}20`,
+              borderColor: `${effectiveUiAccent}60`,
+              color: effectiveUiAccent,
             }}
           >
             <Palette className="w-5 h-5" />
@@ -82,15 +82,24 @@ export const ColorStudioView: React.FC<ColorStudioViewProps> = ({
           </div>
         </div>
 
-        {/* Quick Voice Command Chip */}
-        <button
-          onClick={() => onSelectAction && onSelectAction('Randomize skull glow color and theme')}
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-mono text-zinc-300 hover:text-white transition-all shadow-md shrink-0"
-          title="Tell ARAVAN to cycle colors"
-        >
-          <Wand2 className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Randomize Aura</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={resetVisualSettings}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-mono text-zinc-300 hover:text-white transition-all shadow-md shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+            <span>Reset Visuals</span>
+          </button>
+
+          <button
+            onClick={() => onSelectAction && onSelectAction('Randomize skull glow color and theme')}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-mono text-zinc-300 hover:text-white transition-all shadow-md shrink-0"
+            title="Tell ARAVAN to cycle colors"
+          >
+            <Wand2 className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Randomize Aura</span>
+          </button>
+        </div>
       </div>
 
       {/* 2. Color Scheme Grid (All 10 Presets with Rich Cards) */}

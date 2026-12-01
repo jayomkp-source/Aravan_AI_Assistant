@@ -709,23 +709,31 @@ export interface SkullColorMixWeights {
 }
 
 /**
- * Computes harmonized primary & secondary Three.js colors by blending the active
- * theme preset with real-time Color Mix & Cyan/Purple Energy sliders (0-100).
+ * Computes harmonized primary, eye & electric Three.js colors by honoring the active
+ * theme or custom skull overrides while letting Color Mix sliders apply targeted spectral shifts.
  */
 export function computeBlendedSkullColors(
-  theme: { accent: string; secondary: string },
+  theme: { accent: string; secondary: string; eye?: string; electric?: string },
   mix?: SkullColorMixWeights
-): { primary: THREE.Color; secondary: THREE.Color; glassTint: THREE.Color; nasal: THREE.Color } {
+): {
+  primary: THREE.Color;
+  eye: THREE.Color;
+  secondary: THREE.Color;
+  glassTint: THREE.Color;
+  nasal: THREE.Color;
+} {
   const basePrimary = new THREE.Color(theme.accent);
-  const baseSecondary = new THREE.Color(theme.secondary);
+  const baseEye = new THREE.Color(theme.eye || theme.accent);
+  const baseSecondary = new THREE.Color(theme.electric || theme.secondary);
   const glassBase = new THREE.Color(0x050c18);
   const nasalBase = new THREE.Color(0xff2a6d);
 
   if (!mix) {
     return {
       primary: basePrimary,
+      eye: baseEye,
       secondary: baseSecondary,
-      glassTint: glassBase,
+      glassTint: glassBase.clone().lerp(basePrimary, 0.08),
       nasal: nasalBase,
     };
   }
@@ -739,40 +747,49 @@ export function computeBlendedSkullColors(
   const pW = Math.max(0, Math.min(1, mix.purple / 100));
   const bW = Math.max(0, Math.min(1, mix.blue / 100));
   const mW = Math.max(0, Math.min(1, mix.magenta / 100));
-  const cyanE = mix.cyanEnergy !== undefined ? Math.max(0, Math.min(1, mix.cyanEnergy / 100)) : cW;
-  const purpleE = mix.purpleEnergy !== undefined ? Math.max(0, Math.min(1, mix.purpleEnergy / 100)) : pW;
 
-  // Primary surface rim / wireframe blends theme accent with cyan, blue & cyanEnergy
+  // Only push toward spectral overrides when user moves sliders above default neutral thresholds
+  // so Crimson Red, Cyber Green, Neon Violet, Orange, Pink, White stay rich & authentic.
+  const cyanPush = cW > 0.8 ? ((cW - 0.8) / 0.2) * 0.35 : 0;
+  const bluePush = bW > 0.65 ? ((bW - 0.65) / 0.35) * 0.25 : 0;
+  const purplePush = pW > 0.75 ? ((pW - 0.75) / 0.25) * 0.40 : 0;
+  const magentaPush = mW > 0.55 ? ((mW - 0.55) / 0.45) * 0.30 : 0;
+
   const primary = basePrimary.clone();
-  primary.lerp(cyanSpec, Math.min(0.75, cW * 0.45 + cyanE * 0.3));
-  primary.lerp(blueSpec, bW * 0.25);
+  if (cyanPush > 0) primary.lerp(cyanSpec, cyanPush);
+  if (bluePush > 0) primary.lerp(blueSpec, bluePush);
 
-  // Secondary brain / internal energy blends theme secondary with purple, magenta & purpleEnergy
+  const eye = baseEye.clone();
+  if (cyanPush > 0) eye.lerp(cyanSpec, cyanPush * 0.5);
+
   const secondary = baseSecondary.clone();
-  secondary.lerp(purpleSpec, Math.min(0.8, pW * 0.5 + purpleE * 0.3));
-  secondary.lerp(magentaSpec, mW * 0.28);
+  if (purplePush > 0) secondary.lerp(purpleSpec, purplePush);
+  if (magentaPush > 0) secondary.lerp(magentaSpec, magentaPush);
 
-  // Dark translucent glass cranium stays deep blue-black tinted subtly by Blue Spectrum
-  const glassTint = glassBase.clone().lerp(new THREE.Color(0x0d2855), bW * 0.65);
+  // Dark translucent glass cranium keeps deep obsidian shading with subtle rim & blue spectrum tint
+  const glassTint = glassBase
+    .clone()
+    .lerp(basePrimary, 0.08)
+    .lerp(new THREE.Color(0x0d2855), bW * 0.45);
 
   // Nasal bone bridge responds smoothly to Magenta Accent
   const nasal = new THREE.Color(0x4a1230).lerp(nasalBase, 0.25 + mW * 0.75);
 
-  return { primary, secondary, glassTint, nasal };
+  return { primary, eye, secondary, glassTint, nasal };
 }
 
 /**
- * Dynamically updates all skull components to glow uniformly in the chosen theme + color mix
+ * Dynamically updates all skull glow/emissive/light properties while preserving geometry & shading
  */
 export function applyThemeToSkull(
   parts: SkullParts,
-  theme: { accent: string; secondary: string; glow?: string },
+  theme: { accent: string; secondary: string; eye?: string; electric?: string; glow?: string },
   mix?: SkullColorMixWeights
 ): void {
   if (!parts) return;
-  const { primary, secondary, glassTint, nasal } = computeBlendedSkullColors(theme, mix);
+  const { primary, eye, secondary, glassTint, nasal } = computeBlendedSkullColors(theme, mix);
 
-  // 1. Wireframe, Fissures, Points & Teeth
+  // 1. Wireframe, Fissures, Points, Swirl & Teeth
   if (parts.materials.wireframe) {
     parts.materials.wireframe.color.copy(primary);
     parts.materials.wireframe.needsUpdate = true;
@@ -784,6 +801,10 @@ export function applyThemeToSkull(
   if (parts.materials.glowPoints) {
     parts.materials.glowPoints.color.copy(primary);
     parts.materials.glowPoints.needsUpdate = true;
+  }
+  if (parts.materials.swirl) {
+    parts.materials.swirl.color.copy(secondary);
+    parts.materials.swirl.needsUpdate = true;
   }
   if (parts.materials.teeth) {
     parts.materials.teeth.emissive.copy(primary);
@@ -817,13 +838,13 @@ export function applyThemeToSkull(
     mat.needsUpdate = true;
   });
 
-  // 4. Dual Eye PointLights & Concentric Vortex Rings
-  if (parts.leftEyeLight) parts.leftEyeLight.color.copy(primary);
-  if (parts.rightEyeLight) parts.rightEyeLight.color.copy(primary);
+  // 4. Dual Eye PointLights & Concentric Vortex Rings (independent eye glow channel)
+  if (parts.leftEyeLight) parts.leftEyeLight.color.copy(eye);
+  if (parts.rightEyeLight) parts.rightEyeLight.color.copy(eye);
 
   [parts.materials.eyeIris, parts.materials.eyeIrisRight].forEach((mat) => {
     if (!mat) return;
-    mat.color.copy(primary);
+    mat.color.copy(eye);
     mat.needsUpdate = true;
   });
   [parts.materials.eyeIrisInnerLeft, parts.materials.eyeIrisInnerRight].forEach((mat) => {

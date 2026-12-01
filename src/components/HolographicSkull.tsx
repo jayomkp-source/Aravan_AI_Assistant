@@ -58,7 +58,7 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
   glowLevel = 'surge',
   stopListeningWhileSpeaking = true,
 }) => {
-  const { currentTheme } = useTheme();
+  const { currentTheme, effectiveSkullColors, effectiveUiAccent, effectiveUiSecondary } = useTheme();
   const { controls } = useSkullControls();
 
   const controlsRef = useRef<SkullControlSettings>(controls);
@@ -132,8 +132,15 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
       purpleEnergy: controls.purpleEnergy,
     };
 
-    const { primary, secondary } = computeBlendedSkullColors(currentTheme, mix);
-    applyThemeToSkull(parts, currentTheme, mix);
+    const skullThemePayload = {
+      accent: effectiveSkullColors.primary,
+      secondary: effectiveSkullColors.electric,
+      eye: effectiveSkullColors.eye,
+      electric: effectiveSkullColors.electric,
+    };
+
+    const { primary, secondary } = computeBlendedSkullColors(skullThemePayload, mix);
+    applyThemeToSkull(parts, skullThemePayload, mix);
 
     const masterNorm = controls.masterGlow / 100;
     const eyeNorm = controls.eyeGlow / 100;
@@ -322,7 +329,7 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
     if (fogRef.current) {
       fogRef.current.density = fogNorm * 0.22;
     }
-  }, [currentTheme, renderMode, controls]);
+  }, [currentTheme, effectiveSkullColors, renderMode, controls]);
 
   // Three.js Interactive Scene Setup (Single Renderer & Animation Loop)
   useEffect(() => {
@@ -589,19 +596,28 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
     scene.add(galaxyGroup);
 
     // 6. Build 3D Holographic ARAVAN Skull
-    const skullParts = buildARAVANSkull(currentTheme.accent, currentTheme.secondary);
+    const skullParts = buildARAVANSkull(effectiveSkullColors.primary, effectiveSkullColors.electric);
     partsRef.current = skullParts;
     scene.add(skullParts.skullGroup);
 
     // Apply initial visual controls cleanly once skull parts are built
-    applyThemeToSkull(skullParts, currentTheme, {
-      cyan: controlsRef.current.colorMix.cyan,
-      purple: controlsRef.current.colorMix.purple,
-      blue: controlsRef.current.colorMix.blue,
-      magenta: controlsRef.current.colorMix.magenta,
-      cyanEnergy: controlsRef.current.cyanEnergy,
-      purpleEnergy: controlsRef.current.purpleEnergy,
-    });
+    applyThemeToSkull(
+      skullParts,
+      {
+        accent: effectiveSkullColors.primary,
+        secondary: effectiveSkullColors.electric,
+        eye: effectiveSkullColors.eye,
+        electric: effectiveSkullColors.electric,
+      },
+      {
+        cyan: controlsRef.current.colorMix.cyan,
+        purple: controlsRef.current.colorMix.purple,
+        blue: controlsRef.current.colorMix.blue,
+        magenta: controlsRef.current.colorMix.magenta,
+        cyanEnergy: controlsRef.current.cyanEnergy,
+        purpleEnergy: controlsRef.current.purpleEnergy,
+      }
+    );
 
     // Mouse / Touch Interaction & Organic Damping Variables
     let targetRotationX = 0;
@@ -1016,19 +1032,19 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
       {/* HUD Corner Accents */}
       <div
         className="absolute top-3 left-3 w-5 h-5 border-t-2 border-l-2 pointer-events-none transition-colors duration-500"
-        style={{ borderColor: currentTheme.accent }}
+        style={{ borderColor: effectiveUiAccent }}
       />
       <div
         className="absolute top-3 right-3 w-5 h-5 border-t-2 border-r-2 pointer-events-none transition-colors duration-500"
-        style={{ borderColor: currentTheme.accent }}
+        style={{ borderColor: effectiveUiAccent }}
       />
       <div
         className="absolute bottom-3 left-3 w-5 h-5 border-b-2 border-l-2 pointer-events-none transition-colors duration-500"
-        style={{ borderColor: currentTheme.accent }}
+        style={{ borderColor: effectiveUiAccent }}
       />
       <div
         className="absolute bottom-3 right-3 w-5 h-5 border-b-2 border-r-2 pointer-events-none transition-colors duration-500"
-        style={{ borderColor: currentTheme.accent }}
+        style={{ borderColor: effectiveUiAccent }}
       />
 
       {/* TOP LEFT: Voice State & Echo Shield Badge */}
@@ -1038,9 +1054,9 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
             className="w-2.5 h-2.5 rounded-full animate-pulse transition-colors duration-500"
             style={{
               backgroundColor: isSpeaking
-                ? '#C026FF'
+                ? effectiveUiSecondary
                 : isListening
-                ? currentTheme.accent
+                ? effectiveUiAccent
                 : isConnecting
                 ? '#F59E0B'
                 : '#71717A',
@@ -1054,9 +1070,9 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
               className="text-xs font-mono font-bold tracking-widest uppercase transition-colors"
               style={{
                 color: isSpeaking
-                  ? '#E052FF'
+                  ? effectiveUiSecondary
                   : isListening
-                  ? currentTheme.accent
+                  ? effectiveUiAccent
                   : isConnecting
                   ? '#FBBF24'
                   : '#A1A1AA',
@@ -1094,8 +1110,8 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
         {/* Compact Glow & Shading Bar */}
         <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-950/85 border border-zinc-800/90 backdrop-blur-md shadow-xl text-[10px] font-mono">
           <div className="flex items-center gap-1 px-1.5 py-0.5 text-zinc-400">
-            <Sparkles className="w-3 h-3" style={{ color: currentTheme.accent }} />
-            <span className="uppercase font-bold" style={{ color: currentTheme.accent }}>
+            <Sparkles className="w-3 h-3" style={{ color: effectiveSkullColors.primary }} />
+            <span className="uppercase font-bold" style={{ color: effectiveSkullColors.primary }}>
               {controls.preset}
             </span>
           </div>
@@ -1136,10 +1152,10 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
         <div className="p-2.5 rounded-lg bg-zinc-950/80 border border-zinc-800/80 backdrop-blur-md shadow-lg text-right flex flex-col gap-1 w-44">
           <div className="flex items-center justify-between text-[10px] font-mono">
             <span className="flex items-center gap-1 text-zinc-400">
-              <Cpu className="w-3 h-3 text-cyan-400" />
+              <Cpu className="w-3 h-3" style={{ color: effectiveUiAccent }} />
               NEURAL BRAIN
             </span>
-            <span className="font-bold font-mono text-[11px]" style={{ color: currentTheme.accent }}>
+            <span className="font-bold font-mono text-[11px]" style={{ color: effectiveSkullColors.primary }}>
               {neuralLoad}%
             </span>
           </div>
@@ -1149,8 +1165,8 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
               className="h-full rounded-full transition-all duration-300"
               style={{
                 width: `${neuralLoad}%`,
-                backgroundColor: currentTheme.accent,
-                boxShadow: `0 0 8px ${currentTheme.accent}`,
+                backgroundColor: effectiveSkullColors.primary,
+                boxShadow: `0 0 8px ${effectiveSkullColors.primary}`,
               }}
             />
           </div>
@@ -1166,7 +1182,7 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
       <div className="absolute bottom-4 left-4 z-10 hidden sm:flex flex-col gap-1 pointer-events-auto">
         <div className="px-3 py-2 rounded-lg bg-zinc-950/80 border border-zinc-800/80 backdrop-blur-md text-[10px] font-mono text-zinc-400 flex flex-col gap-0.5">
           <div className="text-[9px] uppercase tracking-wider font-semibold text-zinc-500 flex items-center gap-1">
-            <Activity className="w-3 h-3 text-cyan-400" />
+            <Activity className="w-3 h-3" style={{ color: effectiveUiAccent }} />
             AI CORE SPECS
           </div>
           <div className="flex items-center gap-2">
@@ -1175,7 +1191,7 @@ export const HolographicSkull: React.FC<HolographicSkullProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <span className="text-zinc-500">MODEL:</span>
-            <span className="text-cyan-400 font-semibold">Gemini Live</span>
+            <span className="font-semibold" style={{ color: effectiveUiAccent }}>Gemini Live</span>
             <span className="text-zinc-600">|</span>
             <span className="text-zinc-500">SPEECH ECHO-MUTE:</span>
             <span className={stopListeningWhileSpeaking ? 'text-emerald-400 font-semibold' : 'text-amber-400'}>

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
 
 export const CursorTrail: React.FC = () => {
-  const { currentTheme } = useTheme();
+  const { effectiveUiAccent } = useTheme();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export const CursorTrail: React.FC = () => {
     const render = () => {
       ctx.clearRect(0, 0, width, height);
 
-      ctx.fillStyle = currentTheme.accent;
+      ctx.fillStyle = effectiveUiAccent;
       for (let i = 0; i < points.length; i++) {
         const p = points[i];
         p.alpha *= 0.88;
@@ -71,7 +71,7 @@ export const CursorTrail: React.FC = () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('mousemove', onMouseMove);
     };
-  }, [currentTheme.accent]);
+  }, [effectiveUiAccent]);
 
   return (
     <canvas

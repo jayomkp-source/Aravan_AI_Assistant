@@ -4,12 +4,14 @@ interface SkullIconProps {
   className?: string;
   size?: number;
   glow?: boolean;
+  style?: React.CSSProperties;
 }
 
 export const SkullIcon: React.FC<SkullIconProps> = ({
   className = 'w-5 h-5 text-cyan-400',
   size = 20,
   glow = false,
+  style,
 }) => {
   return (
     <svg
@@ -18,7 +20,8 @@ export const SkullIcon: React.FC<SkullIconProps> = ({
       viewBox="0 0 24 24"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={`${className} ${glow ? 'drop-shadow-[0_0_8px_rgba(0,191,255,0.7)]' : ''}`}
+      style={style}
+      className={`${className} ${glow ? 'drop-shadow-[0_0_8px_currentColor]' : ''}`}
     >
       {/* Cranium outline */}
       <path

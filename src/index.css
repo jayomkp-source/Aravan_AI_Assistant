@@ -1,1 +1,29 @@
 @import "tailwindcss";
+
+:root {
+  --aravan-accent: #00FF66;
+  --aravan-secondary: #00E5FF;
+  --aravan-glow: rgba(0, 255, 102, 0.42);
+  --aravan-glow-soft: rgba(0, 255, 102, 0.16);
+  --aravan-border: rgba(0, 255, 102, 0.38);
+  --aravan-bg-tint: rgba(0, 255, 102, 0.10);
+  --aravan-cosmic-primary: #00FF66;
+  --aravan-cosmic-secondary: #00E5FF;
+  --aravan-skull-primary: #00FF66;
+  --aravan-skull-eye: #00FF66;
+  --aravan-skull-electric: #00E5FF;
+}
+
+.aravan-theme-panel {
+  border-color: var(--aravan-border);
+  box-shadow: 0 0 28px var(--aravan-glow-soft);
+}
+
+.aravan-theme-accent-text {
+  color: var(--aravan-accent);
+}
+
+.aravan-theme-focus:focus {
+  border-color: var(--aravan-accent);
+  box-shadow: 0 0 0 1px var(--aravan-border);
+}

@@ -7,7 +7,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useLiveSession } from './hooks/useLiveSession';
-import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { ThemeProvider, useTheme, hexToRgba } from './context/ThemeContext';
 import { Sidebar } from './components/Sidebar';
 import { HolographicSkull } from './components/HolographicSkull';
 import { CentralVoiceControls } from './components/CentralVoiceControls';
@@ -19,7 +19,6 @@ import { MemoryModal } from './components/MemoryModal';
 import { ToolsModal } from './components/ToolsModal';
 import { AboutModal } from './components/AboutModal';
 import { SkullIcon } from './components/SkullIcon';
-import { ARAVAN_VOICE } from './config/voice';
 import { SkullControlsProvider } from './context/SkullControlsContext';
 import { SkullControlModal } from './components/SkullControlModal';
 import { CosmicBackground } from './components/CosmicBackground';
@@ -39,13 +38,13 @@ import {
   Brain,
   Palette,
   Eye,
-  Sliders,
+  ShieldCheck,
   X,
   ExternalLink,
 } from 'lucide-react';
 
 function ARAVANCore() {
-  const { currentTheme, setTheme, applyTargets } = useTheme();
+  const { setTheme, effectiveUiAccent, effectiveUiSecondary, effectiveCosmicAccent } = useTheme();
 
   const {
     voiceState,
@@ -92,18 +91,22 @@ function ARAVANCore() {
   const [showSkullControls, setShowSkullControls] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Screen Sharing Vision State & Lifecycle (Sections 1-12)
-  const screenStreamRef = useRef<MediaStream | null>(null);
+  // Screen Sharing Vision State & Explicit Consent Gate (OFF by default)
   const [screenShareState, setScreenShareState] = useState<ScreenShareState>('SCREEN_OFF');
   const [screenVisionError, setScreenVisionError] = useState<string | null>(null);
+  const [showVisionConsent, setShowVisionConsent] = useState(false);
+  const [visionConsentChecked, setVisionConsentChecked] = useState(false);
 
-  // Sync state with ScreenVisionManager singleton
+  // Sync state with single authoritative ScreenVisionManager singleton
   useEffect(() => {
-    const unsubState = ScreenVisionManager.getInstance().subscribeState((st, str) => {
+    const manager = ScreenVisionManager.getInstance();
+    const unsubState = manager.subscribeState((st) => {
       setScreenShareState(st);
-      screenStreamRef.current = str;
+      if (st === 'SCREEN_OFF') {
+        setVisionConsentChecked(false);
+      }
     });
-    const unsubErr = ScreenVisionManager.getInstance().subscribeError((err) => {
+    const unsubErr = manager.subscribeError((err) => {
       setScreenVisionError(err);
     });
     return () => {
@@ -130,118 +133,33 @@ function ARAVANCore() {
     };
   }, [unlockAudio]);
 
-  // Stop screen sharing cleanly (Section 6, 7)
+  // Stop screen sharing cleanly (stops all tracks, resets consent & preview)
   const stopScreenVision = useCallback(() => {
-    const stream = screenStreamRef.current;
-    if (stream) {
-      stream.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {}
-      });
-    }
-    screenStreamRef.current = null;
+    setVisionConsentChecked(false);
+    setShowVisionConsent(false);
     ScreenVisionManager.getInstance().stopScreenShare();
   }, []);
 
-  // Directly start screen sharing via user click - NO preceding delays or AI requests! (Section 1-3)
-  const startScreenVision = useCallback(async () => {
-    if (screenStreamRef.current) {
-      return;
-    }
-
-    setScreenVisionError(null);
-
-    // 1. Browser support check (Section 11)
-    if (!navigator?.mediaDevices || !navigator?.mediaDevices?.getDisplayMedia) {
-      const msg = "Screen sharing is not supported by this browser.";
-      setScreenVisionError(msg);
-      ScreenVisionManager.getInstance().setLastError(msg);
-      return;
-    }
-
-    // 2. Secure context check (Section 12)
-    if (typeof window !== 'undefined' && !window.isSecureContext) {
-      const msg = "Screen Vision requires HTTPS or localhost.";
-      setScreenVisionError(msg);
-      ScreenVisionManager.getInstance().setLastError(msg);
-      return;
-    }
-
-    // Check permissions policy if explicitly restricted by host iframe
-    if (
-      typeof document !== 'undefined' &&
-      ((document as any).permissionsPolicy?.allowsFeature?.('display-capture') === false ||
-       (document as any).featurePolicy?.allowsFeature?.('display-capture') === false)
-    ) {
-      const msg = "Browser permissions policy blocked screen capture in this preview frame. Open ARAVAN in a top-level tab.";
-      setScreenVisionError(msg);
-      ScreenVisionManager.getInstance().setLastError(msg);
-      return;
-    }
-
-    try {
-      // 3. DIRECT browser permission request immediately on user gesture
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false,
-      });
-
-      screenStreamRef.current = stream;
-      setScreenVisionError(null);
-
-      // 4. Browser native stop button listener (Section 7)
-      const videoTrack = stream.getVideoTracks()[0];
-      if (videoTrack) {
-        const handleEnded = () => {
-          console.log('[ARAVAN] Native screen sharing ended by user/browser (track.onended)');
-          stopScreenVision();
-        };
-        videoTrack.addEventListener('ended', handleEnded);
-        videoTrack.onended = handleEnded;
-      }
-
-      // 5. Connect stream to video element and frame pipeline (Section 17, 18)
-      await ScreenVisionManager.getInstance().attachStream(stream);
-
-    } catch (error: any) {
-      console.warn('[ARAVAN] Screen Vision permission note:', error?.message || error);
-      stopScreenVision();
-
-      // Section 10: DO NOT HIDE THE REAL ERROR
-      let errorMsg = "Screen sharing failed.";
-      const errName = error?.name || '';
-      const errMsg = error?.message || '';
-
-      if (errName === 'NotAllowedError') {
-        if (errMsg.toLowerCase().includes('permissions policy') || errMsg.toLowerCase().includes('display-capture')) {
-          errorMsg = "Browser permissions policy blocked screen capture in iframe. Open ARAVAN in a top-level tab.";
-        } else {
-          errorMsg = "Screen sharing permission was cancelled or denied by user.";
-        }
-      } else if (errName === 'SecurityError') {
-        errorMsg = "Security error: Screen sharing requires HTTPS or a top-level window.";
-      } else if (errName === 'AbortError') {
-        errorMsg = "Screen capture request was aborted.";
-      } else if (errName === 'NotSupportedError') {
-        errorMsg = "Screen capture is not supported on this device/display.";
-      } else if (errMsg) {
-        errorMsg = errMsg;
-      }
-
-      setScreenVisionError(errorMsg);
-      ScreenVisionManager.getInstance().setLastError(errorMsg);
-    }
-  }, [stopScreenVision]);
-
-  // Click handler directly bound to button (Section 2, 8)
+  // Header button click handler: opens Consent Gate when OFF, stops capture when ACTIVE
   const handleToggleScreenShare = useCallback(() => {
-    if (screenShareState === 'SCREEN_ACTIVE' || screenStreamRef.current) {
+    if (screenShareState === 'SCREEN_ACTIVE') {
       stopScreenVision();
     } else {
-      startScreenVision();
+      setScreenVisionError(null);
+      ScreenVisionManager.getInstance().setLastError(null);
+      setVisionConsentChecked(false);
+      setShowVisionConsent(true);
     }
-  }, [screenShareState, stopScreenVision, startScreenVision]);
+  }, [screenShareState, stopScreenVision]);
+
+  // Consent Start button handler: invokes getDisplayMedia synchronously in click handler (zero preceding awaits!)
+  const handleConfirmStartScreenVision = useCallback(() => {
+    if (!visionConsentChecked) return;
+    // Call startScreenShare() synchronously BEFORE closing modal so browser user-gesture token is preserved
+    const startPromise = ScreenVisionManager.getInstance().startScreenShare();
+    setShowVisionConsent(false);
+    startPromise.catch(() => {});
+  }, [visionConsentChecked]);
 
   // Keyboard shortcut: Spacebar to toggle voice, Escape to interrupt
   useEffect(() => {
@@ -304,8 +222,14 @@ function ARAVANCore() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#05030d] text-zinc-100 flex flex-col justify-between selection:bg-cyan-500 selection:text-black overflow-x-hidden relative font-sans">
-      {/* 1. Living Futuristic Cosmic Background (Sections 71-81) */}
+    <div
+      className="min-h-screen w-full text-zinc-100 flex flex-col justify-between overflow-x-hidden relative font-sans transition-colors duration-500"
+      style={{
+        backgroundColor: '#05030d',
+        backgroundImage: `radial-gradient(circle at 50% 0%, ${hexToRgba(effectiveCosmicAccent, 0.08)}, transparent 55%)`,
+      }}
+    >
+      {/* 1. Living Futuristic Cosmic Background */}
       <CosmicBackground
         voiceState={voiceState}
         speakerVolume={speakerVolume}
@@ -314,27 +238,64 @@ function ARAVANCore() {
       />
 
       {/* Cybernetic Grid Matrix Background */}
-      <div className="fixed inset-0 bg-[linear-gradient(to_right,#1f29370d_1px,transparent_1px),linear-gradient(to_bottom,#1f29370d_1px,transparent_1px)] bg-[size:3.5rem_3.5rem] pointer-events-none" />
+      <div
+        className="fixed inset-0 pointer-events-none"
+        style={{
+          backgroundImage: `linear-gradient(to right, ${hexToRgba(effectiveUiAccent, 0.04)} 1px, transparent 1px), linear-gradient(to bottom, ${hexToRgba(effectiveUiAccent, 0.04)} 1px, transparent 1px)`,
+          backgroundSize: '3.5rem 3.5rem',
+        }}
+      />
 
       {/* Top Application Header Bar */}
-      <header className="relative z-20 w-full px-4 lg:px-8 py-3.5 flex items-center justify-between border-b border-zinc-800/80 bg-[#060412]/80 backdrop-blur-xl select-none">
+      <header
+        className="relative z-20 w-full px-4 lg:px-8 py-3.5 flex items-center justify-between border-b bg-[#060412]/80 backdrop-blur-xl select-none transition-colors duration-300"
+        style={{ borderColor: hexToRgba(effectiveUiAccent, 0.25) }}
+      >
         {/* Left: Brand Identity */}
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500/20 to-violet-600/30 border border-cyan-500/40 p-1 flex items-center justify-center shadow-lg shadow-cyan-950/40">
-            <SkullIcon className="w-5 h-5 text-cyan-400" glow />
+          <div
+            className="w-9 h-9 rounded-xl p-1 flex items-center justify-center shadow-lg transition-all duration-300"
+            style={{
+              background: `linear-gradient(135deg, ${hexToRgba(effectiveUiAccent, 0.2)}, ${hexToRgba(effectiveUiSecondary, 0.3)})`,
+              border: `1px solid ${hexToRgba(effectiveUiAccent, 0.45)}`,
+              boxShadow: `0 6px 18px ${hexToRgba(effectiveUiAccent, 0.2)}`,
+            }}
+          >
+            <SkullIcon className="w-5 h-5" style={{ color: effectiveUiAccent }} glow />
           </div>
           <div>
             <div className="flex items-center gap-2">
               <span className="font-extrabold text-base tracking-wider text-white uppercase">ARAVAN</span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-violet-950/70 border border-violet-500/40 text-violet-300">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold"
+                style={{
+                  backgroundColor: hexToRgba(effectiveUiSecondary, 0.16),
+                  border: `1px solid ${hexToRgba(effectiveUiSecondary, 0.45)}`,
+                  color: effectiveUiSecondary,
+                }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full animate-pulse"
+                  style={{ backgroundColor: effectiveUiAccent }}
+                />
                 LIVE
               </span>
 
-              {/* SCREEN VISION Persistent Indicator (Sections 52, 63 & Patch Spec) */}
+              {/* SCREEN VISION Persistent Indicator */}
               {screenShareState === 'SCREEN_ACTIVE' ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-950/80 border border-cyan-500/60 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.35)]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold"
+                  style={{
+                    backgroundColor: hexToRgba(effectiveUiAccent, 0.16),
+                    border: `1px solid ${hexToRgba(effectiveUiAccent, 0.6)}`,
+                    color: effectiveUiAccent,
+                    boxShadow: `0 0 12px ${hexToRgba(effectiveUiAccent, 0.32)}`,
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full animate-ping"
+                    style={{ backgroundColor: effectiveUiAccent }}
+                  />
                   ● SCREEN VISION ACTIVE
                 </span>
               ) : (
@@ -352,47 +313,59 @@ function ARAVANCore() {
 
         {/* Right Header Action Icons */}
         <div className="flex items-center gap-2">
-          {/* Dedicated Screen Vision Toggle Button (Sections 1-4 & 15) */}
+          {/* Consent-Gated Screen Vision Toggle Button */}
           <button
             type="button"
             onClick={handleToggleScreenShare}
             className={`group relative flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-semibold transition-all backdrop-blur-md border shadow-sm ${
               screenShareState === 'SCREEN_ACTIVE'
-                ? 'bg-gradient-to-r from-cyan-950/90 via-purple-950/80 to-cyan-950/90 border-cyan-400/80 text-cyan-200 shadow-[0_0_18px_rgba(6,182,212,0.4)] ring-1 ring-cyan-400/50'
+                ? 'text-white'
                 : 'bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
             }`}
+            style={
+              screenShareState === 'SCREEN_ACTIVE'
+                ? {
+                    background: `linear-gradient(90deg, ${hexToRgba(effectiveUiAccent, 0.24)}, ${hexToRgba(effectiveUiSecondary, 0.24)})`,
+                    borderColor: effectiveUiAccent,
+                    boxShadow: `0 0 18px ${hexToRgba(effectiveUiAccent, 0.35)}`,
+                  }
+                : undefined
+            }
             title={
               screenShareState === 'SCREEN_ACTIVE'
-                ? 'Screen Vision: ACTIVE (ARAVAN can see your screen) — Click to Turn Off'
-                : 'Screen Vision: OFF — Click to start screen sharing'
+                ? 'Screen Vision: ACTIVE — Click to stop sharing screen'
+                : 'Screen Vision: OFF — Click to review consent & start sharing'
             }
           >
             <div className="relative flex items-center justify-center">
               <Eye
-                className={`w-4 h-4 transition-transform group-hover:scale-110 ${
-                  screenShareState === 'SCREEN_ACTIVE'
-                    ? 'text-cyan-300 drop-shadow-[0_0_8px_rgba(6,182,212,0.8)]'
-                    : 'text-zinc-400'
-                }`}
+                className="w-4 h-4 transition-transform group-hover:scale-110"
+                style={{ color: screenShareState === 'SCREEN_ACTIVE' ? effectiveUiAccent : '#a1a1aa' }}
               />
               {screenShareState === 'SCREEN_ACTIVE' && (
-                <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
+                <span
+                  className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full animate-ping"
+                  style={{ backgroundColor: effectiveUiAccent }}
+                />
               )}
             </div>
             <span className="font-mono tracking-wider">
-              {screenShareState === 'SCREEN_ACTIVE'
-                ? '● SCREEN VISION ON'
-                : 'SCREEN VISION'}
+              {screenShareState === 'SCREEN_ACTIVE' ? 'STOP SCREEN VISION' : 'SCREEN VISION'}
             </span>
           </button>
 
-          {/* Dedicated Futuristic Skull Control Console (Section 65, 84) */}
+          {/* Dedicated Futuristic Skull Control Console */}
           <button
             onClick={() => setShowSkullControls(true)}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-mono font-semibold transition-all border bg-violet-950/50 border-violet-500/40 text-violet-300 hover:bg-violet-900/50 hover:text-white shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-mono font-semibold transition-all border hover:text-white shadow-sm"
+            style={{
+              backgroundColor: hexToRgba(effectiveUiSecondary, 0.14),
+              borderColor: hexToRgba(effectiveUiSecondary, 0.45),
+              color: effectiveUiSecondary,
+            }}
             title="Open Holographic Skull Control Console (Glow, Bloom, Colors & Speeds)"
           >
-            <Zap className="w-3.5 h-3.5 text-violet-400" />
+            <Zap className="w-3.5 h-3.5" style={{ color: effectiveUiSecondary }} />
             <span className="hidden lg:inline">SKULL CONTROL</span>
           </button>
 
@@ -412,10 +385,11 @@ function ARAVANCore() {
               const el = document.getElementById('theme-selector-section');
               if (el) el.scrollIntoView({ behavior: 'smooth' });
             }}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-mono font-semibold transition-all border bg-zinc-900/70 border-zinc-700/60 text-zinc-300 hover:text-white hover:border-cyan-500/50 shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-mono font-semibold transition-all border bg-zinc-900/70 text-zinc-300 hover:text-white shadow-sm"
+            style={{ borderColor: hexToRgba(effectiveUiAccent, 0.4) }}
             title="Change Skull Colors & Theme Presets"
           >
-            <Palette className="w-3.5 h-3.5 text-cyan-400" />
+            <Palette className="w-3.5 h-3.5" style={{ color: effectiveUiAccent }} />
             <span className="hidden md:inline">THEME</span>
           </button>
 
@@ -426,19 +400,36 @@ function ARAVANCore() {
               voiceState === 'listening'
                 ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300 shadow-emerald-950/40 ring-1 ring-emerald-500/40'
                 : voiceState === 'speaking'
-                ? 'bg-violet-950/80 border-violet-500/60 text-violet-300 animate-pulse'
-                : 'bg-cyan-950/40 border-cyan-500/50 text-cyan-300 hover:bg-cyan-900/40 hover:text-white'
+                ? 'text-white animate-pulse'
+                : 'hover:text-white'
             }`}
+            style={
+              voiceState === 'speaking'
+                ? {
+                    backgroundColor: hexToRgba(effectiveUiSecondary, 0.25),
+                    borderColor: effectiveUiSecondary,
+                  }
+                : voiceState !== 'listening'
+                ? {
+                    backgroundColor: hexToRgba(effectiveUiAccent, 0.12),
+                    borderColor: hexToRgba(effectiveUiAccent, 0.45),
+                    color: effectiveUiAccent,
+                  }
+                : undefined
+            }
             title={voiceState === 'listening' ? "Audio Listening is Active — ARAVAN can hear you" : "Click to Enable Audio & Speech Listening"}
           >
             <span
               className={`w-2 h-2 rounded-full ${
                 voiceState === 'listening'
                   ? 'bg-emerald-400 animate-ping'
-                  : voiceState === 'speaking'
-                  ? 'bg-violet-400'
-                  : 'bg-cyan-400 animate-pulse'
+                  : 'animate-pulse'
               }`}
+              style={
+                voiceState !== 'listening'
+                  ? { backgroundColor: voiceState === 'speaking' ? effectiveUiSecondary : effectiveUiAccent }
+                  : undefined
+              }
             />
             <span>
               {voiceState === 'listening'
@@ -454,9 +445,18 @@ function ARAVANCore() {
             onClick={toggleConnection}
             className={`p-2 rounded-xl border transition-all ${
               voiceState === 'listening' || voiceState === 'speaking'
-                ? 'bg-cyan-950/60 border-cyan-500/50 text-cyan-300 shadow-md shadow-cyan-950/30'
+                ? 'shadow-md'
                 : 'bg-zinc-900/60 border-zinc-800 text-zinc-400 hover:text-zinc-200'
             }`}
+            style={
+              voiceState === 'listening' || voiceState === 'speaking'
+                ? {
+                    backgroundColor: hexToRgba(effectiveUiAccent, 0.16),
+                    borderColor: hexToRgba(effectiveUiAccent, 0.5),
+                    color: effectiveUiAccent,
+                  }
+                : undefined
+            }
             title="Toggle Live Audio Session"
           >
             <Activity className="w-4 h-4" />
@@ -486,7 +486,8 @@ function ARAVANCore() {
               href={window.location.href}
               target="_blank"
               rel="noopener noreferrer"
-              className="p-2 rounded-xl bg-zinc-900/60 border border-zinc-800 text-cyan-400 hover:text-cyan-300 hover:border-cyan-500/50 transition-all hidden md:flex"
+              className="p-2 rounded-xl bg-zinc-900/60 border border-zinc-800 hover:border-zinc-600 transition-all hidden md:flex"
+              style={{ color: effectiveUiAccent }}
               title="Open ARAVAN in a new top-level tab"
             >
               <ExternalLink className="w-4 h-4" />
@@ -610,7 +611,12 @@ function ARAVANCore() {
             <span>ARAVAN can open websites, search, answer questions, remember things and much more.</span>
             <button
               onClick={() => setShowAbout(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-950/60 border border-violet-500/40 text-[10px] font-mono text-violet-300 hover:text-white transition-colors"
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono hover:text-white transition-colors"
+              style={{
+                backgroundColor: hexToRgba(effectiveUiSecondary, 0.16),
+                border: `1px solid ${hexToRgba(effectiveUiSecondary, 0.45)}`,
+                color: effectiveUiSecondary,
+              }}
             >
               <span>⚡ BUILT BY JAYOM PANCHAL</span>
             </button>
@@ -618,7 +624,10 @@ function ARAVANCore() {
         </main>
 
         {/* RIGHT COLUMN: Conversation Panel & Capability Matrix */}
-        <aside className="w-full lg:w-[380px] xl:w-[420px] shrink-0 p-3 sm:p-5 border-t lg:border-t-0 lg:border-l border-zinc-800/80 bg-[#070514]/70 backdrop-blur-xl flex flex-col justify-between">
+        <aside
+          className="w-full lg:w-[380px] xl:w-[420px] shrink-0 p-3 sm:p-5 border-t lg:border-t-0 lg:border-l bg-[#070514]/70 backdrop-blur-xl flex flex-col justify-between transition-colors duration-300"
+          style={{ borderColor: hexToRgba(effectiveUiAccent, 0.22) }}
+        >
           <ConversationPanel
             messages={messages}
             voiceState={voiceState}
@@ -672,10 +681,105 @@ function ARAVANCore() {
         onClose={() => setShowAbout(false)}
       />
 
-      {/* Screen Share Live Floating Preview (Section 54) */}
-      <ScreenSharePreview
-        onStopSharing={() => ScreenVisionManager.getInstance().stopScreenShare()}
-      />
+      {/* Screen Share Live Floating Preview */}
+      <ScreenSharePreview onStopSharing={stopScreenVision} />
+
+      {/* Explicit Consent Gate Modal before calling getDisplayMedia */}
+      {showVisionConsent && (
+        <div
+          id="screen-vision-consent-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="screen-vision-consent-title"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-zinc-950/95 border p-5 shadow-2xl space-y-4 text-zinc-100"
+            style={{
+              borderColor: hexToRgba(effectiveUiAccent, 0.45),
+              boxShadow: `0 0 40px ${hexToRgba(effectiveUiAccent, 0.2)}`,
+            }}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center border"
+                  style={{
+                    backgroundColor: hexToRgba(effectiveUiAccent, 0.16),
+                    borderColor: hexToRgba(effectiveUiAccent, 0.45),
+                    color: effectiveUiAccent,
+                  }}
+                >
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="screen-vision-consent-title" className="text-sm font-mono font-bold uppercase tracking-wider text-white">
+                    Screen Vision Consent
+                  </h3>
+                  <p className="text-[11px] font-mono text-zinc-400">Explicit permission required</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowVisionConsent(false);
+                  setVisionConsentChecked(false);
+                }}
+                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-900 transition-colors"
+                aria-label="Close consent dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 text-xs text-zinc-300 leading-relaxed">
+              Screen frames captured while Screen Vision is active are sent to the connected{' '}
+              <strong className="text-white">Gemini AI service</strong> for visual analysis. Nothing is captured or
+              transmitted until you consent below and approve the browser screen picker.
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-900/40 border border-zinc-800 cursor-pointer hover:border-zinc-700 transition-colors select-none">
+              <input
+                id="screen-vision-consent-checkbox"
+                type="checkbox"
+                checked={visionConsentChecked}
+                onChange={(e) => setVisionConsentChecked(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded cursor-pointer"
+                style={{ accentColor: effectiveUiAccent }}
+              />
+              <span className="text-xs text-zinc-200 font-medium">
+                I agree to share my screen with ARAVAN
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowVisionConsent(false);
+                  setVisionConsentChecked(false);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-mono text-zinc-300 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                id="start-screen-vision-btn"
+                type="button"
+                disabled={!visionConsentChecked}
+                onClick={handleConfirmStartScreenVision}
+                className="px-4 py-2 rounded-xl text-xs font-mono font-bold text-zinc-950 transition-all disabled:opacity-40 disabled:pointer-events-none hover:brightness-110 flex items-center gap-1.5"
+                style={{
+                  background: `linear-gradient(90deg, ${effectiveUiAccent}, ${effectiveUiSecondary})`,
+                }}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Start Screen Vision</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Dedicated Holographic Skull Control Console (Section 65-70, 82-83) */}
       <SkullControlModal
@@ -699,7 +803,10 @@ function ARAVANCore() {
             </div>
             <button
               type="button"
-              onClick={() => setScreenVisionError(null)}
+              onClick={() => {
+                setScreenVisionError(null);
+                ScreenVisionManager.getInstance().setLastError(null);
+              }}
               className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10"
               title="Dismiss error"
             >

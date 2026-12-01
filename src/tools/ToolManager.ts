@@ -305,6 +305,19 @@ export class ToolManager {
   private matchThemePreset(colorInput: string) {
     const raw = colorInput.toLowerCase().trim();
 
+    // Direct custom hex string support
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)) {
+      const upper = raw.toUpperCase();
+      return {
+        id: upper,
+        name: `Custom (${upper})`,
+        accent: upper,
+        secondary: upper,
+        glow: upper,
+        hueRotate: 0,
+      };
+    }
+
     // Exact ID or Name match
     const directMatch = THEME_PRESETS.find(
       (t) => t.id === raw || t.name.toLowerCase().includes(raw)
@@ -313,34 +326,46 @@ export class ToolManager {
 
     // Semantic keyword mapping
     if (raw.includes('red') || raw.includes('crimson') || raw.includes('ruby') || raw.includes('blood') || raw.includes('fire')) {
-      return THEME_PRESETS.find((t) => t.id === 'crimson') || THEME_PRESETS[5];
+      return THEME_PRESETS.find((t) => t.id === 'crimson') || THEME_PRESETS[0];
+    }
+    if (raw.includes('orange') || raw.includes('solar')) {
+      return THEME_PRESETS.find((t) => t.id === 'orange') || THEME_PRESETS[0];
+    }
+    if (raw.includes('yellow') || raw.includes('volt')) {
+      return THEME_PRESETS.find((t) => t.id === 'yellow') || THEME_PRESETS[0];
+    }
+    if (raw.includes('amber') || raw.includes('gold')) {
+      return THEME_PRESETS.find((t) => t.id === 'amber') || THEME_PRESETS[0];
+    }
+    if (raw.includes('pink') || raw.includes('rose')) {
+      return THEME_PRESETS.find((t) => t.id === 'pink') || THEME_PRESETS[0];
+    }
+    if (raw.includes('white') || raw.includes('silver') || raw.includes('arctic')) {
+      return THEME_PRESETS.find((t) => t.id === 'white') || THEME_PRESETS[0];
     }
     if (raw.includes('emerald') || raw.includes('matrix')) {
-      return THEME_PRESETS.find((t) => t.id === 'emerald') || THEME_PRESETS[7];
+      return THEME_PRESETS.find((t) => t.id === 'emerald') || THEME_PRESETS[0];
     }
     if (raw.includes('green') || raw.includes('cyber green') || raw.includes('neon green')) {
       return THEME_PRESETS.find((t) => t.id === 'cyber-green') || THEME_PRESETS[0];
     }
-    if (raw.includes('amber') || raw.includes('gold') || raw.includes('yellow') || raw.includes('orange')) {
-      return THEME_PRESETS.find((t) => t.id === 'amber') || THEME_PRESETS[6];
-    }
     if (raw.includes('purple') || raw.includes('violet') || raw.includes('neon violet')) {
-      return THEME_PRESETS.find((t) => t.id === 'violet') || THEME_PRESETS[3];
+      return THEME_PRESETS.find((t) => t.id === 'violet') || THEME_PRESETS[0];
     }
-    if (raw.includes('magenta') || raw.includes('pink') || raw.includes('plasma')) {
-      return THEME_PRESETS.find((t) => t.id === 'magenta') || THEME_PRESETS[4];
+    if (raw.includes('magenta') || raw.includes('plasma')) {
+      return THEME_PRESETS.find((t) => t.id === 'magenta') || THEME_PRESETS[0];
     }
-    if (raw.includes('ice') || raw.includes('frost') || raw.includes('arctic')) {
-      return THEME_PRESETS.find((t) => t.id === 'ice-blue') || THEME_PRESETS[9];
+    if (raw.includes('ice') || raw.includes('frost')) {
+      return THEME_PRESETS.find((t) => t.id === 'ice-blue') || THEME_PRESETS[0];
     }
     if (raw.includes('teal') || raw.includes('turquoise')) {
-      return THEME_PRESETS.find((t) => t.id === 'teal') || THEME_PRESETS[8];
+      return THEME_PRESETS.find((t) => t.id === 'teal') || THEME_PRESETS[0];
     }
     if (raw.includes('blue') || raw.includes('electric') || raw.includes('navy')) {
-      return THEME_PRESETS.find((t) => t.id === 'electric-blue') || THEME_PRESETS[1];
+      return THEME_PRESETS.find((t) => t.id === 'electric-blue') || THEME_PRESETS[0];
     }
     if (raw.includes('cyan') || raw.includes('aqua') || raw.includes('sky')) {
-      return THEME_PRESETS.find((t) => t.id === 'cyan') || THEME_PRESETS[2];
+      return THEME_PRESETS.find((t) => t.id === 'cyan') || THEME_PRESETS[0];
     }
 
     return THEME_PRESETS[0]; // fallback

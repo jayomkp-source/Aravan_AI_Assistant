@@ -288,15 +288,27 @@ export const SkullControlsProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, [controls]);
 
-  // Keep Glow Control Panel synchronized with voice commands ('setGlowLevel')
+  // Keep Glow Control Panel synchronized with voice commands ('setGlowLevel') and visual resets
   useEffect(() => {
     const onVoiceGlowChange = (event: Event) => {
       const detail = (event as CustomEvent<{ level?: GlowLevel }>).detail;
       if (!detail?.level) return;
       setControls((prev) => mapGlowLevelToSkullSettings(detail.level!, prev));
     };
+    const onVisualReset = () => {
+      setControls({
+        ...SKULL_PRESETS.default,
+        colorMix: { ...SKULL_PRESETS.default.colorMix },
+        preset: 'default',
+      });
+      StateManager.getInstance().setGlowLevel('normal');
+    };
     window.addEventListener('aravan:glow_level', onVoiceGlowChange);
-    return () => window.removeEventListener('aravan:glow_level', onVoiceGlowChange);
+    window.addEventListener('aravan:reset_visuals', onVisualReset);
+    return () => {
+      window.removeEventListener('aravan:glow_level', onVoiceGlowChange);
+      window.removeEventListener('aravan:reset_visuals', onVisualReset);
+    };
   }, []);
 
   const updateControl = useCallback(

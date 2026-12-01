@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import { ConversationMessage } from '../types';
 import { SkullIcon } from './SkullIcon';
 import { Copy, Check, ExternalLink, Link2 } from 'lucide-react';
+import { useTheme, hexToRgba } from '../context/ThemeContext';
 
 interface MessageBubbleProps {
   message: ConversationMessage;
 }
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
+  const { effectiveUiAccent, effectiveUiSecondary } = useTheme();
   const [copied, setCopied] = useState(false);
   const isUser = message.role === 'user';
 
@@ -39,18 +41,35 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
         className={`relative max-w-[94%] sm:max-w-[88%] rounded-2xl p-3 shadow-xl backdrop-blur-xl transition-all border ${
           isUser
             ? 'bg-[#18132b]/80 border-zinc-700/50 text-zinc-100 shadow-zinc-950/40'
-            : 'bg-[#120d2d]/85 border-purple-900/40 text-zinc-100 shadow-purple-950/20'
+            : 'bg-[#120d2d]/85 text-zinc-100'
         }`}
+        style={
+          !isUser
+            ? {
+                borderColor: hexToRgba(effectiveUiSecondary, 0.35),
+                boxShadow: `0 8px 24px ${hexToRgba(effectiveUiSecondary, 0.12)}`,
+              }
+            : undefined
+        }
       >
-        {/* Header: Sender & Timestamp (Screenshot Match) */}
+        {/* Header: Sender & Timestamp */}
         <div className="flex items-center justify-between gap-3 text-[11px] mb-1.5 font-mono select-none">
           <div className="flex items-center gap-2">
             {!isUser && (
-              <div className="w-5 h-5 rounded-md bg-cyan-950/80 border border-cyan-500/40 flex items-center justify-center p-0.5">
-                <SkullIcon className="w-3.5 h-3.5 text-cyan-400" />
+              <div
+                className="w-5 h-5 rounded-md flex items-center justify-center p-0.5"
+                style={{
+                  backgroundColor: hexToRgba(effectiveUiAccent, 0.15),
+                  border: `1px solid ${hexToRgba(effectiveUiAccent, 0.45)}`,
+                }}
+              >
+                <SkullIcon className="w-3.5 h-3.5" style={{ color: effectiveUiAccent }} />
               </div>
             )}
-            <span className={`font-semibold tracking-wide ${isUser ? 'text-zinc-300' : 'text-cyan-300'}`}>
+            <span
+              className={`font-semibold tracking-wide ${isUser ? 'text-zinc-300' : ''}`}
+              style={!isUser ? { color: effectiveUiAccent } : undefined}
+            >
               {isUser ? 'You' : 'ARAVAN'}
             </span>
           </div>
@@ -71,7 +90,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
         <div className="text-zinc-200 text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap font-sans">
           {message.text}
           {message.isStreaming && (
-            <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle" />
+            <span
+              className="inline-block w-1.5 h-3.5 ml-1 animate-pulse align-middle"
+              style={{ backgroundColor: effectiveUiAccent }}
+            />
           )}
         </div>
 

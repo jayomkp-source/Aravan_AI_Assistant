@@ -3,11 +3,11 @@
  *
  * Strict Compliance:
  * - OFF by default.
- * - Browser native navigator.mediaDevices.getDisplayMedia().
- * - Never bypasses permissions or captures screen without user consent.
- * - track.stop() called immediately upon STOP SHARING; track.onended handled.
- * - Efficient frame sampling (1-2 FPS max, change detection, compressed JPEG).
- * - No Gemini flooding.
+ * - Browser native navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }).
+ * - Never bypasses permissions or captures screen without explicit user consent.
+ * - Zero preceding awaits/delays before getDisplayMedia().
+ * - track.stop() called immediately upon Stop Screen Vision; native track.onended handled.
+ * - On-demand compressed JPEG frame capture (zero high-frequency idle capture or Gemini flooding).
  */
 
 import { ScreenShareState, ScreenAnalysisMode, ScreenAnalysisResult } from '../types';
@@ -27,22 +27,16 @@ export class ScreenVisionManager {
   private captureCanvas: HTMLCanvasElement | null = null;
   private lastError: string | null = null;
 
-  // Analysis settings
+  // Analysis settings & lifecycle guard
   private currentMode: ScreenAnalysisMode = 'auto';
   private isAnalyzing = false;
-  private samplingIntervalId: number | null = null;
-
-  // Change detection cache (32x32 thumbnail pixel buffer)
-  private prevFrameData: Uint8ClampedArray | null = null;
-  private lastCapturedBase64: string | null = null;
-  private lastAnalysisTime = 0;
+  private sessionToken = 0;
 
   private stateListeners: Set<VisionStateListener> = new Set();
   private analysisListeners: Set<VisionAnalysisListener> = new Set();
   private errorListeners: Set<(err: string | null) => void> = new Set();
 
   private constructor() {
-    // Setup offscreen canvas for resizing/compressing frames
     if (typeof document !== 'undefined') {
       this.captureCanvas = document.createElement('canvas');
       this.videoElement = document.createElement('video');
@@ -123,8 +117,9 @@ export class ScreenVisionManager {
    */
   public async attachStream(stream: MediaStream): Promise<void> {
     this.cleanupStream();
+    this.sessionToken += 1;
     this.mediaStream = stream;
-    this.lastError = null;
+    this.setLastError(null);
 
     if (this.videoElement) {
       this.videoElement.srcObject = stream;
@@ -137,48 +132,44 @@ export class ScreenVisionManager {
 
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack) {
-      const handleEnded = () => {
-        console.log('[ScreenVisionManager] Native track ended detected');
+      videoTrack.onended = () => {
+        console.log('[ScreenVisionManager] Native track.onended detected');
         this.stopScreenShare();
       };
-      videoTrack.addEventListener('ended', handleEnded);
-      videoTrack.onended = handleEnded;
     }
 
     this.notifyState('SCREEN_ACTIVE');
-    this.startAdaptiveFrameSampling();
   }
 
   /**
    * Request user permission and start screen sharing via browser native getDisplayMedia.
-   * MUST be called directly inside a genuine user click handler.
+   * MUST be called directly inside a genuine user click handler after explicit consent.
+   * Performs ZERO preceding awaits, timeouts, or AI calls before getDisplayMedia().
    */
   public async startScreenShare(): Promise<MediaStream | null> {
-    // 1. Browser support check (Section 11)
-    if (!navigator?.mediaDevices || !navigator?.mediaDevices?.getDisplayMedia) {
-      const msg = "Screen sharing is not supported by this browser.";
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+      const msg = 'Screen sharing is not supported by this browser.';
       console.warn('[ScreenVisionManager]', msg);
       this.setLastError(msg);
       this.notifyState('SCREEN_ERROR');
       return null;
     }
 
-    // 2. Secure context check (Section 12)
     if (typeof window !== 'undefined' && !window.isSecureContext) {
-      const msg = "Screen Vision requires HTTPS or localhost.";
+      const msg = 'Screen Vision requires HTTPS or localhost.';
       console.warn('[ScreenVisionManager]', msg);
       this.setLastError(msg);
       this.notifyState('SCREEN_ERROR');
       return null;
     }
 
-    // Check permissions policy if explicitly restricted by host iframe
     if (
       typeof document !== 'undefined' &&
       ((document as any).permissionsPolicy?.allowsFeature?.('display-capture') === false ||
-       (document as any).featurePolicy?.allowsFeature?.('display-capture') === false)
+        (document as any).featurePolicy?.allowsFeature?.('display-capture') === false)
     ) {
-      const msg = "Browser permissions policy blocked screen capture in this preview frame. Open ARAVAN in a top-level tab.";
+      const msg =
+        'Browser permissions policy blocked screen capture in this preview frame. Open ARAVAN in a top-level tab.';
       console.warn('[ScreenVisionManager]', msg);
       this.setLastError(msg);
       this.notifyState('SCREEN_ERROR');
@@ -186,11 +177,11 @@ export class ScreenVisionManager {
     }
 
     if (this.state === 'SCREEN_ACTIVE' && this.mediaStream) {
-      return this.mediaStream; // Already active
+      return this.mediaStream;
     }
 
     try {
-      // 3. Direct browser permission request - NO preceding state dispatches or async delays!
+      // Direct synchronous invocation on user click gesture — no preceding awaits!
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: false,
@@ -199,23 +190,23 @@ export class ScreenVisionManager {
       await this.attachStream(stream);
       return stream;
     } catch (err: any) {
-      console.warn('[ScreenVisionManager] Screen share permission note:', err?.message || err);
-      let errorMsg = "Screen sharing failed.";
+      console.warn('[ScreenVisionManager] Screen share error:', err?.message || err);
+      let errorMsg = 'Screen sharing failed.';
       const errName = err?.name || '';
       const errMsg = err?.message || '';
 
       if (errName === 'NotAllowedError') {
         if (errMsg.toLowerCase().includes('permissions policy') || errMsg.toLowerCase().includes('display-capture')) {
-          errorMsg = "Browser permissions policy blocked screen capture in iframe. Open ARAVAN in top-level tab.";
+          errorMsg = 'Browser permissions policy blocked screen capture in iframe. Open ARAVAN in a top-level tab.';
         } else {
-          errorMsg = "Screen sharing was cancelled or denied by user.";
+          errorMsg = 'Screen sharing permission was cancelled or denied by user.';
         }
       } else if (errName === 'SecurityError') {
-        errorMsg = "Security error: Screen sharing requires HTTPS or top-level window.";
+        errorMsg = 'Security error: Screen sharing requires HTTPS or a top-level window.';
       } else if (errName === 'AbortError') {
-        errorMsg = "Screen capture request was aborted.";
+        errorMsg = 'Screen capture request was aborted.';
       } else if (errName === 'NotSupportedError') {
-        errorMsg = "Screen capture is not supported on this device/display.";
+        errorMsg = 'Screen capture is not supported on this device/display.';
       } else if (errMsg) {
         errorMsg = errMsg;
       }
@@ -228,10 +219,11 @@ export class ScreenVisionManager {
   }
 
   /**
-   * Immediately stops all display media tracks and releases the stream
+   * Immediately stops all display media tracks, cancels in-flight vision responses, and resets preview state
    */
   public stopScreenShare(): void {
-    this.stopFrameSampling();
+    this.sessionToken += 1;
+    this.isAnalyzing = false;
     this.cleanupStream();
     this.notifyState('SCREEN_OFF');
   }
@@ -240,6 +232,7 @@ export class ScreenVisionManager {
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((track) => {
         try {
+          track.onended = null;
           track.stop();
         } catch {
           // ignore
@@ -251,13 +244,10 @@ export class ScreenVisionManager {
     if (this.videoElement) {
       this.videoElement.srcObject = null;
     }
-
-    this.prevFrameData = null;
-    this.lastCapturedBase64 = null;
   }
 
   /**
-   * Grabs a downscaled, compressed JPEG frame from the active screen stream
+   * Grabs a single downscaled, compressed JPEG frame on demand from the active screen stream
    */
   public captureFrame(maxWidth = 1024, maxHeight = 720, quality = 0.75): string | null {
     if (!this.videoElement || !this.captureCanvas || this.state !== 'SCREEN_ACTIVE') {
@@ -272,7 +262,6 @@ export class ScreenVisionManager {
       return null;
     }
 
-    // Calculate aspect-ratio preserving dimensions
     let targetWidth = vWidth;
     let targetHeight = vHeight;
 
@@ -291,76 +280,15 @@ export class ScreenVisionManager {
     if (!ctx) return null;
 
     ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
-    const dataUrl = this.captureCanvas.toDataURL('image/jpeg', quality);
-    this.lastCapturedBase64 = dataUrl;
-    return dataUrl;
+    return this.captureCanvas.toDataURL('image/jpeg', quality);
   }
 
   /**
-   * Change detection using low-res thumbnail diff
-   */
-  private hasScreenChangedSignificantly(thresholdPercent = 3.5): boolean {
-    if (!this.videoElement || !this.captureCanvas) return true;
-
-    const thumbW = 32;
-    const thumbH = 32;
-    const canvas = document.createElement('canvas');
-    canvas.width = thumbW;
-    canvas.height = thumbH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return true;
-
-    ctx.drawImage(this.videoElement, 0, 0, thumbW, thumbH);
-    const imgData = ctx.getImageData(0, 0, thumbW, thumbH).data;
-
-    if (!this.prevFrameData) {
-      this.prevFrameData = new Uint8ClampedArray(imgData);
-      return true;
-    }
-
-    let diffScore = 0;
-    const totalPixels = thumbW * thumbH;
-
-    for (let i = 0; i < imgData.length; i += 4) {
-      const rDiff = Math.abs(imgData[i] - this.prevFrameData[i]);
-      const gDiff = Math.abs(imgData[i + 1] - this.prevFrameData[i + 1]);
-      const bDiff = Math.abs(imgData[i + 2] - this.prevFrameData[i + 2]);
-      if (rDiff + gDiff + bDiff > 45) {
-        diffScore++;
-      }
-    }
-
-    this.prevFrameData = new Uint8ClampedArray(imgData);
-    const percentChanged = (diffScore / totalPixels) * 100;
-    return percentChanged >= thresholdPercent;
-  }
-
-  /**
-   * Start adaptive background frame sampling (1-2 FPS without flooding Gemini)
-   */
-  private startAdaptiveFrameSampling(): void {
-    this.stopFrameSampling();
-    // Cache latest frame every 800ms to stay fresh for instantaneous user questions
-    this.samplingIntervalId = window.setInterval(() => {
-      if (this.state === 'SCREEN_ACTIVE') {
-        this.captureFrame(1024, 720, 0.75);
-      }
-    }, 800);
-  }
-
-  private stopFrameSampling(): void {
-    if (this.samplingIntervalId !== null) {
-      clearInterval(this.samplingIntervalId);
-      this.samplingIntervalId = null;
-    }
-  }
-
-  /**
-   * Trigger a vision analysis request to ARAVAN
+   * Trigger a vision analysis request to ARAVAN on demand
    */
   public async analyzeScreen(customPrompt?: string, mode?: ScreenAnalysisMode): Promise<string> {
-    if (this.state !== 'SCREEN_ACTIVE') {
-      return 'Screen sharing is not currently active. Enable screen share first.';
+    if (this.state !== 'SCREEN_ACTIVE' || !this.mediaStream) {
+      return 'Screen sharing is not currently active. Enable Screen Vision first.';
     }
 
     if (this.isAnalyzing) {
@@ -371,13 +299,13 @@ export class ScreenVisionManager {
     const frameData = this.captureFrame(1024, 720, 0.75);
 
     if (!frameData) {
-      return 'Unable to capture current display frame.';
+      return 'Unable to capture current display frame yet. Wait a moment for the stream to initialize.';
     }
 
+    const activeToken = this.sessionToken;
     this.isAnalyzing = true;
 
     try {
-      // Gather long-term memories if available for context
       let memoryContext: string | undefined;
       try {
         const memMgr = MemoryManager.getInstance();
@@ -387,6 +315,10 @@ export class ScreenVisionManager {
         }
       } catch {
         // ignore memory lookup failure
+      }
+
+      if (activeToken !== this.sessionToken || this.state !== 'SCREEN_ACTIVE') {
+        return 'Screen Vision was stopped before analysis completed.';
       }
 
       const response = await fetch('/api/vision/analyze', {
@@ -401,6 +333,11 @@ export class ScreenVisionManager {
       });
 
       const data = await response.json();
+
+      if (activeToken !== this.sessionToken || this.state !== 'SCREEN_ACTIVE') {
+        return 'Screen Vision was stopped before analysis completed.';
+      }
+
       if (!data.success) {
         throw new Error(data.error || 'Vision analysis failed');
       }
@@ -412,22 +349,21 @@ export class ScreenVisionManager {
         timestamp: Date.now(),
       };
 
-      // Notify analysis listeners
       this.analysisListeners.forEach((l) => l(analysisResult));
 
-      // Append ARAVAN response directly to the existing conversation stream
       StateManager.getInstance().addMessage({
         role: 'assistant',
         text: resultText,
         source: 'text',
       });
 
-      // Simultaneously vocalize through ARAVAN's audio speech engine
       AudioReactiveCore.getInstance().speakText(resultText);
 
-      this.lastAnalysisTime = Date.now();
       return resultText;
     } catch (err: any) {
+      if (activeToken !== this.sessionToken || this.state !== 'SCREEN_ACTIVE') {
+        return 'Screen Vision stopped.';
+      }
       console.error('[ScreenVisionManager] Error performing vision analysis:', err?.message || err);
       const errorMsg = 'I had trouble interpreting your screen frame just now. Please try again in a moment.';
       StateManager.getInstance().addMessage({
@@ -437,7 +373,9 @@ export class ScreenVisionManager {
       });
       return errorMsg;
     } finally {
-      this.isAnalyzing = false;
+      if (activeToken === this.sessionToken) {
+        this.isAnalyzing = false;
+      }
     }
   }
 

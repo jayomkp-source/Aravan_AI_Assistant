@@ -37,7 +37,7 @@ import {
   Activity,
   Compass,
 } from 'lucide-react';
-import { useTheme, THEME_PRESETS } from '../context/ThemeContext';
+import { useTheme, THEME_PRESETS, hexToRgba } from '../context/ThemeContext';
 import { MemoryManager } from '../memory/MemoryManager';
 
 interface CapabilityCardProps {
@@ -59,7 +59,7 @@ interface CapabilityItem {
 }
 
 export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }) => {
-  const { currentTheme, setTheme } = useTheme();
+  const { currentTheme, setTheme, effectiveUiAccent, effectiveUiSecondary } = useTheme();
   const [activeCategory, setActiveCategory] = useState<CategoryType>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [customInput, setCustomInput] = useState('');
@@ -352,7 +352,7 @@ export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }
         <div className="flex items-center gap-2">
           <div
             className="w-2.5 h-2.5 rounded-full animate-pulse shadow-[0_0_8px_currentColor]"
-            style={{ backgroundColor: currentTheme.accent, color: currentTheme.accent }}
+            style={{ backgroundColor: effectiveUiAccent, color: effectiveUiAccent }}
           />
           <h3 className="text-xs font-mono font-bold tracking-wider text-zinc-100 uppercase">
             I CAN DO ANYTHING YOU ASK
@@ -360,7 +360,7 @@ export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }
         </div>
         <span
           className="text-[10px] font-mono px-2 py-0.5 rounded-full border bg-zinc-900 font-semibold"
-          style={{ borderColor: `${currentTheme.accent}40`, color: currentTheme.accent }}
+          style={{ borderColor: hexToRgba(effectiveUiAccent, 0.35), color: effectiveUiAccent }}
         >
           Live AI Engine
         </span>
@@ -374,7 +374,7 @@ export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Search features (e.g. glow, memory, youtube, time)..."
-          className="w-full bg-zinc-900/70 border border-zinc-800 focus:border-cyan-500/50 rounded-xl pl-8 pr-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-cyan-500/30 transition-all font-sans"
+          className="w-full bg-zinc-900/70 border border-zinc-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none aravan-theme-focus transition-all font-sans"
         />
         {searchQuery && (
           <button
@@ -408,7 +408,10 @@ export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }
               }`}
               style={
                 isActive
-                  ? { borderColor: currentTheme.accent, ringColor: `${currentTheme.accent}60` }
+                  ? {
+                      borderColor: effectiveUiAccent,
+                      boxShadow: `0 0 0 1px ${hexToRgba(effectiveUiAccent, 0.35)}`,
+                    }
                   : undefined
               }
             >
@@ -423,13 +426,13 @@ export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }
         <div className="p-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800/70 space-y-1.5">
           <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
             <span className="flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-cyan-400" />
+              <Sparkles className="w-3 h-3" style={{ color: effectiveUiAccent }} />
               <span>1-CLICK GLOW PALETTE</span>
             </span>
             <span className="text-zinc-500">Instant Uniform Sync</span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            {THEME_PRESETS.slice(0, 8).map((preset) => {
+            {THEME_PRESETS.slice(0, 10).map((preset) => {
               const isCurrent = currentTheme.id === preset.id;
               return (
                 <button
@@ -590,12 +593,16 @@ export const CapabilityCard: React.FC<CapabilityCardProps> = ({ onSelectAction }
             value={customInput}
             onChange={(e) => setCustomInput(e.target.value)}
             placeholder="Tell ARAVAN to do anything (e.g. Open Google, Remember fact)..."
-            className="flex-1 bg-zinc-900/80 border border-zinc-800 focus:border-cyan-500/60 rounded-xl px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-1 focus:ring-cyan-500/40 transition-all font-sans"
+            className="flex-1 bg-zinc-900/80 border border-zinc-800 rounded-xl px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none aravan-theme-focus transition-all font-sans"
           />
           <button
             type="submit"
             disabled={!customInput.trim()}
-            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-violet-600 hover:from-cyan-400 hover:to-violet-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none transition-all shadow-md shadow-cyan-950/40 shrink-0"
+            className="px-3 py-1.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 disabled:pointer-events-none transition-all shrink-0"
+            style={{
+              background: `linear-gradient(90deg, ${effectiveUiAccent}, ${effectiveUiSecondary})`,
+              boxShadow: `0 4px 12px ${hexToRgba(effectiveUiAccent, 0.28)}`,
+            }}
           >
             <span>Execute</span>
             <Send className="w-3 h-3 stroke-[2.5]" />
